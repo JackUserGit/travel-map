@@ -2,7 +2,7 @@
    Single-file app, no build step. Data stays on this device (IndexedDB + localStorage). */
 'use strict';
 
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1047,8 +1047,7 @@ function wire() {
   $('#tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) { closeDetail(); setTab(b.dataset.tab); } });
   $('#locate').addEventListener('click', () => startGeo(true));
   $('#scrim').addEventListener('click', closeSheet);
-  // sheet size on phone
-  $('#grab').addEventListener('click', () => { const s = $('#p-map'); s.dataset.size = { peek: 'half', half: 'full', full: 'peek' }[s.dataset.size] || 'half'; });
+  initSheetDrag();
   // open rows anywhere
   document.addEventListener('click', e => {
     const chk = e.target.closest('[data-check]');
@@ -1111,6 +1110,59 @@ function wire() {
 }
 function waitForMe(ms = 12000) { return new Promise(res => { const t0 = Date.now(); const iv = setInterval(() => { if (ST.me) { clearInterval(iv); res(true); } else if (Date.now() - t0 > ms) { clearInterval(iv); res(false); } }, 300); }); }
 function findPlace(id) { return D.places[id] || ST.exResults.find(p => p.id === id) || D.ideas.find(p => p.id === id) || (ST.detail && ST.detail.id === id ? ST.detail : null); }
+
+/* ---------------- draggable bottom sheet (phone) ---------------- */
+function initSheetDrag() {
+  const sh = $('#p-map'), grab = $('#grab');
+  const ORDER = ['min', 'peek', 'half', 'full'];
+  const heights = () => {
+    const bottom = sh.getBoundingClientRect().bottom;
+    return { min: 44, peek: 118, half: Math.round(innerHeight * 0.44), full: Math.round(bottom - 64) };
+  };
+  let drag = null;
+  const begin = y => { drag = { y0: y, h0: sh.getBoundingClientRect().height, t0: Date.now(), moved: false }; sh.style.transition = 'none'; };
+  const move = y => {
+    if (!drag) return;
+    const dy = y - drag.y0; if (Math.abs(dy) > 6) drag.moved = true;
+    const H = heights(); const h = Math.max(H.min, Math.min(H.full, drag.h0 - dy));
+    sh.style.height = h + 'px'; drag.h = h; drag.dy = dy;
+  };
+  const end = () => {
+    if (!drag) return;
+    const d = drag; drag = null; sh.style.transition = ''; sh.style.height = '';
+    if (!d.moved) { setSize(sh.dataset.size === 'min' ? 'half' : 'min'); return; }
+    const H = heights(), v = d.dy / Math.max(1, Date.now() - d.t0); // px per ms, + = down
+    let best = ORDER.reduce((b, k) => Math.abs(H[k] - d.h) < Math.abs(H[b] - d.h) ? k : b, 'half');
+    if (Math.abs(v) > 0.5) { const i = ORDER.indexOf(best), cur = ORDER.indexOf(nearest(H, d.h0)); best = ORDER[Math.max(0, Math.min(3, v > 0 ? Math.min(i, cur - 1) : Math.max(i, cur + 1)))]; }
+    setSize(best);
+  };
+  const nearest = (H, h) => ORDER.reduce((b, k) => Math.abs(H[k] - h) < Math.abs(H[b] - h) ? k : b, 'half');
+  const setSize = k => { sh.dataset.size = k; if (k !== 'full') sh.scrollTop = 0; };
+  // the handle: drag or tap
+  grab.style.touchAction = 'none';
+  grab.addEventListener('pointerdown', e => { if (innerWidth >= 900) return; grab.setPointerCapture(e.pointerId); begin(e.clientY); });
+  grab.addEventListener('pointermove', e => move(e.clientY));
+  grab.addEventListener('pointerup', end);
+  grab.addEventListener('pointercancel', end);
+  // the content: drag down when scrolled to the top, or drag up when not fully open
+  let ty = null, mode = null;
+  sh.addEventListener('touchstart', e => {
+    if (innerWidth >= 900 || e.target.closest('#grab') || e.target.closest('input,select,textarea')) { ty = null; return; }
+    ty = e.touches[0].clientY; mode = null;
+  }, { passive: true });
+  sh.addEventListener('touchmove', e => {
+    if (ty == null) return;
+    const y = e.touches[0].clientY, dy = y - ty;
+    if (!mode) {
+      if (Math.abs(dy) < 8) return;
+      if ((dy > 0 && sh.scrollTop <= 0) || (dy < 0 && sh.dataset.size !== 'full')) { mode = 'drag'; begin(ty); }
+      else { mode = 'scroll'; }
+    }
+    if (mode === 'drag') { e.preventDefault(); move(y); }
+  }, { passive: false });
+  sh.addEventListener('touchend', () => { if (mode === 'drag') end(); ty = null; mode = null; });
+  sh.addEventListener('touchcancel', () => { if (mode === 'drag') end(); ty = null; mode = null; });
+}
 
 /* ---------------- start ---------------- */
 (async function start() {

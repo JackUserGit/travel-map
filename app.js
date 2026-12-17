@@ -2,7 +2,7 @@
    Single-file app, no build step. Data stays on this device (IndexedDB + localStorage). */
 'use strict';
 
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -161,6 +161,7 @@ function fmtEventDate(p) {
 /* ---------- Wikivoyage: travel-guide listings ---------- */
 const WV = 'https://en.wikivoyage.org/w/api.php?';
 const wvMem = {};
+const WV_PARSER = 2;
 function wvClean(s) {
   s = String(s || '');
   s = s.replace(/\[\[(?:File|Image):[^\]]*\]\]/gi, '');
@@ -236,7 +237,7 @@ async function wvNearby(c, radius) {
 }
 async function wvPage(pageid, title) {
   if (wvMem[pageid]) return wvMem[pageid];
-  const key = 'wv:' + pageid;
+  const key = 'wv' + WV_PARSER + ':' + pageid; // cached guides are re-read when the parser changes
   try { const c = idb.db && await idb.get(key); if (c && Date.now() - c.at < 14 * 864e5) return (wvMem[pageid] = c.items); } catch (e) {}
   const q = new URLSearchParams({ action: 'parse', pageid, prop: 'wikitext', format: 'json', formatversion: 2, origin: '*' });
   const j = await withRetry(() => getJSON(WV + q));

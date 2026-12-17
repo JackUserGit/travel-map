@@ -1,0 +1,1095 @@
+/* Travel Map — find things to do, save to lists, export to Organic Maps.
+   Single-file app, no build step. Data stays on this device (IndexedDB + localStorage). */
+'use strict';
+
+const VERSION = '1.0.0';
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* ---------------- categories ---------------- */
+const CATS = {
+  stay:   { label: 'Stay',         icon: '🛏', cls: 'c-stay',   kml: 'blue',       io: 'in' },
+  food:   { label: 'Food & drink', icon: '🍽', cls: 'c-food',   kml: 'red',        io: 'in' },
+  cafe:   { label: 'Café',         icon: '☕', cls: 'c-cafe',   kml: 'brown',      io: 'in' },
+  sight:  { label: 'Sight',        icon: '⛪', cls: 'c-sight',  kml: 'purple',     io: 'both' },
+  museum: { label: 'Museum',       icon: '🖼', cls: 'c-museum', kml: 'pink',       io: 'in' },
+  out:    { label: 'Outdoors',     icon: '🌲', cls: 'c-out',    kml: 'green',      io: 'out' },
+  act:    { label: 'Activity',     icon: '🎟', cls: 'c-act',    kml: 'orange',     io: 'both' },
+  night:  { label: 'Nightlife',    icon: '🌙', cls: 'c-night',  kml: 'deeppurple', io: 'in' },
+  shop:   { label: 'Shopping',     icon: '🛍', cls: 'c-shop',   kml: 'teal',       io: 'in' },
+  trans:  { label: 'Transport',    icon: '🚇', cls: 'c-trans',  kml: 'gray',       io: 'both' },
+  other:  { label: 'Other',        icon: '📍', cls: 'c-other',  kml: 'bluegray',   io: 'both' },
+};
+const CAT_KEYS = Object.keys(CATS);
+const cat = id => CATS[id] || CATS.other;
+
+function catFromKinds(kinds) {
+  const k = ',' + (kinds || '') + ',', has = x => k.includes(',' + x + ',');
+  if (['accomodations', 'hotels', 'other_hotels', 'hostels', 'guest_houses', 'apartments', 'campsites', 'motels'].some(has)) return 'stay';
+  if (has('cafes')) return 'cafe';
+  if (['bars', 'pubs', 'nightclubs', 'biergartens', 'alcohol'].some(has)) return 'night';
+  if (['foods', 'restaurants', 'fast_food', 'picnic_site'].some(has)) return 'food';
+  if (has('museums')) return 'museum';
+  if (['natural', 'gardens_and_parks', 'view_points', 'beaches', 'nature_reserves', 'water', 'mountain_peaks'].some(has)) return 'out';
+  if (['shops', 'malls', 'marketplaces', 'supermarkets', 'outdoor', 'bakeries'].some(has)) return 'shop';
+  if (['amusements', 'sport', 'theatres_and_entertainments', 'winter_sports', 'pools', 'climbing', 'stadiums'].some(has)) return 'act';
+  if (has('transport')) return 'trans';
+  if (['architecture', 'historic', 'religion', 'cultural', 'urban_environment', 'interesting_places', 'monuments_and_memorials', 'towers', 'bridges'].some(has)) return 'sight';
+  return 'other';
+}
+function ioFromKinds(c, kinds) {
+  const k = kinds || '';
+  if (/natural|view_points|gardens_and_parks|beaches|winter_sports|skiing|monuments|bridges|squares|fountains/.test(k)) return 'out';
+  if (/museums|theatres|churches|cathedrals|cinemas|malls|aquariums|planetariums|pools|baths/.test(k)) return 'in';
+  return cat(c).io;
+}
+function catFromOsm(key, val) {
+  key = key || ''; val = val || '';
+  if (key === 'amenity') {
+    if (val === 'cafe') return 'cafe';
+    if (['restaurant', 'fast_food', 'food_court', 'ice_cream'].includes(val)) return 'food';
+    if (['bar', 'pub', 'nightclub', 'biergarten'].includes(val)) return 'night';
+    if (['theatre', 'cinema', 'arts_centre'].includes(val)) return 'act';
+    if (['place_of_worship'].includes(val)) return 'sight';
+    if (['bus_station', 'ferry_terminal', 'taxi'].includes(val)) return 'trans';
+  }
+  if (key === 'tourism') {
+    if (['museum', 'gallery'].includes(val)) return 'museum';
+    if (['hotel', 'hostel', 'guest_house', 'motel', 'apartment', 'camp_site', 'chalet'].includes(val)) return 'stay';
+    if (['viewpoint', 'picnic_site'].includes(val)) return 'out';
+    if (['theme_park', 'zoo', 'aquarium'].includes(val)) return 'act';
+    return 'sight';
+  }
+  if (key === 'leisure') return ['park', 'garden', 'nature_reserve'].includes(val) ? 'out' : 'act';
+  if (key === 'shop') return 'shop';
+  if (key === 'historic' || key === 'building') return 'sight';
+  if (key === 'natural') return 'out';
+  if (['railway', 'public_transport', 'aeroway'].includes(key)) return 'trans';
+  return 'other';
+}
+function catFromText(t) {
+  t = String(t || '').toLowerCase().trim();
+  for (const k of CAT_KEYS) if (k === t || CATS[k].label.toLowerCase() === t) return k;
+  if (/caf|coffee/.test(t)) return 'cafe';
+  if (/food|restaurant|eat|market|bakery|deli/.test(t)) return 'food';
+  if (/bar|pub|night|club/.test(t)) return 'night';
+  if (/museum|gallery/.test(t)) return 'museum';
+  if (/park|outdoor|nature|hike|view|garden|lookout/.test(t)) return 'out';
+  if (/activ|sport|skat|ski|show|theatre|tour|spa|fun/.test(t)) return 'act';
+  if (/shop|store|mall/.test(t)) return 'shop';
+  if (/hotel|hostel|stay|lodge/.test(t)) return 'stay';
+  if (/transport|station|metro|bus|train/.test(t)) return 'trans';
+  if (/sight|church|basilica|landmark|histor|monument|architect/.test(t)) return 'sight';
+  return 'other';
+}
+function ioFromText(t) {
+  t = String(t || '').toLowerCase();
+  if (/^(in|indoor)/.test(t)) return 'in';
+  if (/^(out|outdoor)/.test(t)) return 'out';
+  return 'both';
+}
+
+const EXCATS = [
+  { id: 'todo',    label: '✨ Things to do', kinds: 'interesting_places,amusements,sport', rate: '2', cats: null },
+  { id: 'sights',  label: '⛪ Sights',       kinds: 'architecture,historic,religion,cultural,urban_environment', rate: '2', cats: ['sight'] },
+  { id: 'museums', label: '🖼 Museums',      kinds: 'museums', rate: '1', cats: ['museum'] },
+  { id: 'out',     label: '🌲 Outdoors',     kinds: 'natural,view_points,gardens_and_parks', rate: '1', cats: ['out'] },
+  { id: 'act',     label: '🎟 Activities',   kinds: 'amusements,sport,theatres_and_entertainments', rate: '1', cats: ['act'] },
+  { id: 'food',    label: '🍽 Food',         kinds: 'restaurants,fast_food', rate: '1', cats: ['food'] },
+  { id: 'cafe',    label: '☕ Cafés',        kinds: 'cafes', rate: '1', cats: ['cafe'] },
+  { id: 'night',   label: '🌙 Nightlife',    kinds: 'bars,pubs', rate: '1', cats: ['night'] },
+  { id: 'shop',    label: '🛍 Shopping',     kinds: 'shops', rate: '1', cats: ['shop'] },
+  { id: 'wiki',    label: '📖 Landmarks',    wiki: true, cats: [] },
+  { id: 'ideas',   label: '📄 Claude ideas', ideasOnly: true, cats: null },
+];
+const RADII = [500, 1000, 2000, 5000, 10000];
+
+/* ---------------- settings ---------------- */
+const DEFAULTS = { appearance: 'bright', matchPhone: true, big: false, units: 'km', dirApp: 'organic', mode: 'walk', showEn: true, apiKey: '', radius: 1000 };
+let S = Object.assign({}, DEFAULTS);
+try { Object.assign(S, JSON.parse(localStorage.getItem('tm.settings') || '{}')); } catch (e) {}
+const saveSettings = () => { try { localStorage.setItem('tm.settings', JSON.stringify(S)); } catch (e) {} };
+let VIEW = {}; try { VIEW = JSON.parse(localStorage.getItem('tm.view') || '{}'); } catch (e) {}
+const saveView = () => { try { localStorage.setItem('tm.view', JSON.stringify(VIEW)); } catch (e) {} };
+
+/* ---------------- storage (IndexedDB, one record) ---------------- */
+let D = { places: {}, lists: [], ideas: [] };
+const idb = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      if (!('indexedDB' in window)) return rej(new Error('no indexedDB'));
+      const r = indexedDB.open('travelmap', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => { this.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  get(k) { return new Promise((res, rej) => { const t = this.db.transaction('kv').objectStore('kv').get(k); t.onsuccess = () => res(t.result); t.onerror = () => rej(t.error); }); },
+  set(k, v) { return new Promise((res, rej) => { const tx = this.db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); }); },
+};
+let saveTimer = null;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try { if (idb.db) await idb.set('data', D); else localStorage.setItem('tm.data', JSON.stringify(D)); }
+    catch (e) { toast('Could not save on this device: ' + e.message); }
+  }, 150);
+}
+async function loadData() {
+  try { await idb.open(); const v = await idb.get('data'); if (v) D = v; }
+  catch (e) { try { const v = JSON.parse(localStorage.getItem('tm.data') || 'null'); if (v) D = v; } catch (e2) {} }
+  D.places = D.places || {}; D.lists = D.lists || []; D.ideas = D.ideas || [];
+  if (!D.lists.length) D.lists.push({ id: uid(), name: 'My places', ids: [] });
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+}
+
+/* ---------------- state ---------------- */
+const ST = {
+  tab: 'map', me: null, exCat: 'todo', exIO: '', exCenter: null, exResults: [], exView: 'list',
+  listId: null, sel: new Set(), mapFilter: 'all', savedQ: '', sort: 'near', detail: null,
+};
+
+/* ---------------- geo helpers ---------------- */
+function distM(a, b) {
+  const R = 6371000, r = x => x * Math.PI / 180;
+  const dLat = r(b.lat - a.lat), dLon = r(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function bearing(a, b) {
+  const r = x => x * Math.PI / 180;
+  const y = Math.sin(r(b.lon - a.lon)) * Math.cos(r(b.lat));
+  const x = Math.cos(r(a.lat)) * Math.sin(r(b.lat)) - Math.sin(r(a.lat)) * Math.cos(r(b.lat)) * Math.cos(r(b.lon - a.lon));
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+const ARROWS = ['↑ N', '↗ NE', '→ E', '↘ SE', '↓ S', '↙ SW', '← W', '↖ NW'];
+const dirTxt = deg => ARROWS[Math.round(deg / 45) % 8];
+function fmtDist(m) {
+  if (m == null || isNaN(m)) return '';
+  if (S.units === 'mi') {
+    const mi = m / 1609.344;
+    return mi < 0.1 ? Math.round(m * 3.28084 / 10) * 10 + ' ft' : (mi < 10 ? mi.toFixed(1) : Math.round(mi)) + ' mi';
+  }
+  return m < 1000 ? Math.max(10, Math.round(m / 10) * 10) + ' m' : (m < 10000 ? (m / 1000).toFixed(1) : Math.round(m / 1000)) + ' km';
+}
+const radLabel = m => S.units === 'mi' ? fmtDist(m).replace(/^0\./, '0.') : (m < 1000 ? m + ' m' : m / 1000 + ' km');
+function origin() { return ST.me || mapCenter(); }
+function relTo(p) {
+  const o = origin(); if (!o || p.lat == null) return { d: null, txt: '', dir: '' };
+  const d = distM(o, p); return { d, txt: fmtDist(d), dir: d > 15 ? dirTxt(bearing(o, p)) : '' };
+}
+
+/* ---------------- opening hours (common OSM formats) ---------------- */
+function openNow(oh, now = new Date()) {
+  if (!oh || typeof oh !== 'string') return null;
+  const s = oh.trim(); if (s === '24/7') return true;
+  const DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+  const today = DAYS[now.getDay()], mins = now.getHours() * 60 + now.getMinutes();
+  const yday = DAYS[(now.getDay() + 6) % 7];
+  let state = null; // last matching rule wins
+  const dayIn = (spec, d) => spec.split(',').some(part => {
+    part = part.trim();
+    const m = part.match(/^(Mo|Tu|We|Th|Fr|Sa|Su)(?:-(Mo|Tu|We|Th|Fr|Sa|Su))?$/);
+    if (!m) return false;
+    const order = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+    const a = order.indexOf(m[1]), b = m[2] ? order.indexOf(m[2]) : a, x = order.indexOf(d);
+    return a <= b ? x >= a && x <= b : x >= a || x <= b;
+  });
+  for (let rule of s.split(';')) {
+    rule = rule.trim(); if (!rule) continue;
+    let m = rule.match(/^((?:(?:Mo|Tu|We|Th|Fr|Sa|Su)(?:-(?:Mo|Tu|We|Th|Fr|Sa|Su))?,?)+)\s+(.*)$/);
+    let days = null, times = rule;
+    if (m) { days = m[1]; times = m[2].trim(); }
+    else if (/^(PH|SH|\d{4}|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|week)/.test(rule)) continue; // unsupported → skip
+    const appliesToday = !days || dayIn(days, today);
+    const appliesYday = !days || dayIn(days, yday);
+    if (/^(off|closed)$/i.test(times)) { if (appliesToday) state = false; continue; }
+    const ranges = [...times.matchAll(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g)];
+    if (!ranges.length) { if (/^\d/.test(times)) return null; continue; }
+    let open = false;
+    for (const r of ranges) {
+      const a = +r[1] * 60 + +r[2]; let b = +r[3] * 60 + +r[4];
+      if (b <= a) { // past midnight
+        if (appliesToday && mins >= a) open = true;
+        if (appliesYday && mins < b) open = true;
+      } else if (appliesToday && mins >= a && mins < b) open = true;
+    }
+    if (appliesToday || open) state = open;
+  }
+  return state;
+}
+
+/* ---------------- network helpers ---------------- */
+async function getJSON(url, opts = {}, timeout = 15000) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), timeout);
+  try {
+    const r = await fetch(url, Object.assign({ signal: ctl.signal }, opts));
+    if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+    return await r.json();
+  } finally { clearTimeout(t); }
+}
+const OTM = 'https://api.opentripmap.com/0.1/en/places/';
+async function otmRadius(c, radius, kinds, rate) {
+  const q = new URLSearchParams({ radius, lon: c.lon, lat: c.lat, kinds, limit: 80, format: 'json', apikey: S.apiKey });
+  if (rate) q.set('rate', rate);
+  return getJSON(OTM + 'radius?' + q);
+}
+async function otmDetails(xid) { return getJSON(OTM + 'xid/' + encodeURIComponent(xid) + '?apikey=' + encodeURIComponent(S.apiKey)); }
+async function wikiNearby(c, radius) {
+  const q = new URLSearchParams({
+    action: 'query', generator: 'geosearch', ggscoord: c.lat + '|' + c.lon, ggsradius: Math.min(10000, radius), ggslimit: 40,
+    prop: 'coordinates|description|extracts|info|pageimages', exintro: 1, explaintext: 1, exsentences: 3, exlimit: 'max',
+    inprop: 'url', piprop: 'thumbnail', pithumbsize: 600, format: 'json', origin: '*',
+  });
+  return getJSON('https://en.wikipedia.org/w/api.php?' + q);
+}
+async function photon(q, near) {
+  const p = new URLSearchParams({ q, limit: 8, lang: 'en' });
+  if (near) { p.set('lat', near.lat); p.set('lon', near.lon); }
+  return getJSON('https://photon.komoot.io/api/?' + p);
+}
+async function osmTags(osm) { // "node/123"
+  const m = String(osm || '').match(/^(node|way|relation)\/(\d+)$/); if (!m) return null;
+  const q = `[out:json][timeout:10];${m[1]}(${m[2]});out tags;`;
+  const j = await getJSON('https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(q), {}, 12000);
+  return j && j.elements && j.elements[0] && j.elements[0].tags || null;
+}
+
+/* ---------------- place helpers ---------------- */
+const saved = id => D.places[id];
+const listsOf = id => D.lists.filter(l => l.ids.includes(id));
+function displayName(p) { return S.showEn ? (p.name || p.nameLocal) : (p.nameLocal || p.name); }
+function altName(p) { const a = S.showEn ? p.nameLocal : p.name; return a && a !== displayName(p) ? a : ''; }
+function addrOf(a) {
+  if (!a) return '';
+  const road = [a.house_number, a.road || a.pedestrian || a.street].filter(Boolean).join(' ');
+  return [road, a.suburb || a.neighbourhood, a.city || a.town || a.village, a.state].filter(Boolean).join(', ');
+}
+function ioBadge(io) { return io === 'in' ? '<span class="badge in">Indoor</span>' : io === 'out' ? '<span class="badge out">Outdoor</span>' : ''; }
+function openBadge(p) {
+  const o = openNow(p.hours);
+  return o === true ? '<span class="badge open">Open now</span>' : o === false ? '<span class="badge">Closed now</span>' : '';
+}
+function upsertPlace(p) {
+  const cur = D.places[p.id];
+  D.places[p.id] = Object.assign({}, p, cur || {}, { savedAt: cur && cur.savedAt || Date.now() });
+  persist(); return D.places[p.id];
+}
+function maybeDrop(id) {
+  const p = D.places[id];
+  if (p && !listsOf(id).length && !p.visited && !(p.notes || '').trim()) { delete D.places[id]; persist(); }
+}
+
+/* ---------------- rendering helpers ---------------- */
+function rowHTML(p, opts = {}) {
+  const c = cat(p.cat), rel = relTo(p);
+  const sub = c.label + (altName(p) ? ' · ' + esc(altName(p)) : '');
+  const badges = (opts.noOpen ? '' : openBadge(p)) + ioBadge(p.io) + (opts.src ? `<span class="badge src">${esc(p.src || '')}</span>` : '');
+  let right = `<div class="dist">${rel.txt}<small>${rel.dir}</small></div>`;
+  if (opts.save) {
+    const s = saved(p.id) && listsOf(p.id).length;
+    right = `<div class="dist">${rel.txt}</div><button class="btn sv ${s ? '' : 'pri'}" data-save="${esc(p.id)}">${s ? '✓ Saved' : '＋ Save'}</button>`;
+  }
+  const lead = opts.check ? `<span class="ck ${ST.sel.has(p.id) ? 'y' : ''}" data-check="${esc(p.id)}">${ST.sel.has(p.id) ? '✓' : ''}</span>` : '';
+  const tick = opts.tick ? `<span class="tick ${p.visited ? 'y' : ''}">${p.visited ? '✓' : ''}</span>` : '';
+  return `<div class="row" data-open="${esc(p.id)}" role="button" tabindex="0">${lead}<div class="ic ${c.cls}">${c.icon}</div>
+    <div class="tx"><div class="nm">${esc(displayName(p))}</div><div class="s2">${sub}${opts.extra ? ' · ' + opts.extra : ''}</div>
+    ${badges ? `<div class="bd">${badges}</div>` : ''}</div>${right}${tick}</div>`;
+}
+function toast(msg, ms = 2600) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.tm); toast.tm = setTimeout(() => t.hidden = true, ms);
+}
+function openSheet(html, onClick) {
+  const s = $('#sheet2'); s.innerHTML = html; s.hidden = false; $('#scrim').hidden = false;
+  s.onclick = onClick || null;
+}
+function closeSheet() { $('#sheet2').hidden = true; $('#scrim').hidden = true; $('#sheet2').onclick = null; }
+
+/* ---------------- theme ---------------- */
+const mq = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
+function effectiveTheme() {
+  if (S.matchPhone && mq && mq.matches) return 'dark';
+  return S.appearance;
+}
+function applyTheme() {
+  const t = effectiveTheme();
+  document.body.className = 't-' + t + (S.big ? ' big' : '');
+  const m = $('meta[name=theme-color]'); if (m) m.content = { warm: '#fbf6ee', bright: '#f3f5f8', dark: '#30363f' }[t];
+  if (MAP.map) setMapStyle();
+}
+if (mq && mq.addEventListener) mq.addEventListener('change', applyTheme);
+
+/* ---------------- map ---------------- */
+const MAP = { map: null, style: null, saved: [], results: [], me: null, ok: false };
+const STYLE_LIGHT = 'https://tiles.openfreemap.org/styles/positron';
+const STYLE_DARK = 'https://tiles.openfreemap.org/styles/dark';
+function mapCenter() {
+  if (MAP.map) { const c = MAP.map.getCenter(); return { lat: c.lat, lon: c.lng }; }
+  return VIEW.c ? { lat: VIEW.c[1], lon: VIEW.c[0] } : { lat: 45.5017, lon: -73.5673 };
+}
+function initMap() {
+  if (!window.maplibregl) { mapMsg('Map could not load (offline?). Lists still work.'); return; }
+  try {
+    if (maplibregl.supported && !maplibregl.supported()) { mapMsg('This browser cannot draw the map.'); return; }
+    const t = effectiveTheme();
+    MAP.style = t === 'dark' ? STYLE_DARK : STYLE_LIGHT;
+    MAP.map = new maplibregl.Map({
+      container: 'map', style: MAP.style, center: VIEW.c || [-73.5673, 45.5017], zoom: VIEW.z || 12.5,
+      attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false,
+    });
+    MAP.map.touchZoomRotate.disableRotation();
+    MAP.map.on('load', () => { MAP.ok = true; tintMap(); renderMapPins(); });
+    MAP.map.on('styledata', tintMap);
+    MAP.map.on('moveend', () => {
+      const c = MAP.map.getCenter(); VIEW.c = [c.lng, c.lat]; VIEW.z = MAP.map.getZoom(); saveView();
+      if (ST.tab === 'map' && !ST.me) renderNear();
+      if (ST.tab === 'explore' && ST.exView === 'map') $('#exarea').hidden = false;
+    });
+    MAP.map.on('error', e => { if (!navigator.onLine) mapMsg('Offline: showing the map areas you have viewed before.'); });
+  } catch (e) { mapMsg('Map could not start: ' + e.message); }
+}
+function setMapStyle() {
+  const want = effectiveTheme() === 'dark' ? STYLE_DARK : STYLE_LIGHT;
+  if (MAP.map && want !== MAP.style) { MAP.style = want; MAP.map.setStyle(want); }
+}
+function tintMap() {
+  const m = MAP.map; if (!m || !m.isStyleLoaded || !m.isStyleLoaded()) return;
+  const t = effectiveTheme(), cs = getComputedStyle(document.body);
+  const land = cs.getPropertyValue('--land').trim(), water = cs.getPropertyValue('--water').trim();
+  try {
+    for (const l of m.getStyle().layers) {
+      if (l.type === 'background') m.setPaintProperty(l.id, 'background-color', land);
+      else if (l.type === 'fill' && /^water$|water$/.test(l.id) && t !== 'dark') m.setPaintProperty(l.id, 'fill-color', water);
+    }
+  } catch (e) {}
+}
+function mapMsg(t) { const el = $('#mapmsg'); el.textContent = t; el.hidden = !t; clearTimeout(mapMsg.tm); if (t) mapMsg.tm = setTimeout(() => el.hidden = true, 6000); }
+function pinEl(p, opts = {}) {
+  const c = cat(p.cat), el = document.createElement('div');
+  el.className = 'pin' + (opts.res ? ' res' : '');
+  el.innerHTML = `<b class="${c.cls}">${c.icon}</b>${opts.label ? `<span>${esc(displayName(p))}</span>` : ''}`;
+  el.addEventListener('click', ev => { ev.stopPropagation(); openDetail(p); });
+  return el;
+}
+function clearMarkers(arr) { arr.forEach(m => m.remove()); arr.length = 0; }
+function renderMapPins() {
+  if (!MAP.map) return;
+  clearMarkers(MAP.saved); clearMarkers(MAP.results);
+  if (ST.tab === 'explore') {
+    ST.exResults.slice(0, 150).forEach((p, i) => MAP.results.push(new maplibregl.Marker({ element: pinEl(p, { res: !saved(p.id), label: i < 8 }), anchor: 'bottom' }).setLngLat([p.lon, p.lat]).addTo(MAP.map)));
+  } else {
+    const list = filteredSaved();
+    list.forEach((p, i) => MAP.saved.push(new maplibregl.Marker({ element: pinEl(p, { label: list.length <= 25 }), anchor: 'bottom' }).setLngLat([p.lon, p.lat]).addTo(MAP.map)));
+  }
+}
+function fitTo(points) {
+  if (!MAP.map || !points.length) return;
+  if (points.length === 1) return MAP.map.flyTo({ center: [points[0].lon, points[0].lat], zoom: 15 });
+  const b = new maplibregl.LngLatBounds();
+  points.forEach(p => b.extend([p.lon, p.lat]));
+  const wide = innerWidth >= 900;
+  MAP.map.fitBounds(b, { padding: wide ? 60 : { top: 70, bottom: innerHeight * 0.5, left: 40, right: 40 }, maxZoom: 15.5, duration: 600 });
+}
+function updateMe() {
+  if (!MAP.map || !ST.me) return;
+  if (!MAP.me) { const el = document.createElement('div'); el.className = 'me'; MAP.me = new maplibregl.Marker({ element: el }).setLngLat([ST.me.lon, ST.me.lat]).addTo(MAP.map); }
+  else MAP.me.setLngLat([ST.me.lon, ST.me.lat]);
+}
+
+/* ---------------- geolocation ---------------- */
+let geoWatch = null, firstFix = true;
+function startGeo(center) {
+  if (!navigator.geolocation) { toast('Location is not available on this device.'); return; }
+  if (geoWatch == null) {
+    geoWatch = navigator.geolocation.watchPosition(pos => {
+      const was = ST.me;
+      ST.me = { lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy };
+      updateMe();
+      if (firstFix && center && MAP.map) MAP.map.flyTo({ center: [ST.me.lon, ST.me.lat], zoom: 14.5 });
+      firstFix = false;
+      if (!was || distM(was, ST.me) > 25) { if (ST.tab === 'map') renderNear(); if (ST.tab === 'lists') renderLists(); }
+    }, err => { if (center) toast(err.code === 1 ? 'Location permission is off. Turn it on in Settings › Privacy › Location.' : 'Could not get your location.'); geoWatch = null; },
+    { enableHighAccuracy: true, maximumAge: 20000, timeout: 20000 });
+  } else if (center && ST.me && MAP.map) MAP.map.flyTo({ center: [ST.me.lon, ST.me.lat], zoom: 15 });
+}
+
+/* ---------------- tabs ---------------- */
+function setTab(t) {
+  ST.tab = t;
+  $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  ['map', 'explore', 'lists', 'visited', 'settings'].forEach(x => $('#p-' + x).hidden = x !== t);
+  $('#exback').hidden = true; $('#exarea').hidden = true;
+  if (t === 'explore') { if (ST.exView === 'map') showExploreMap(); renderExplore(); }
+  if (t === 'map') renderNear();
+  if (t === 'lists') renderLists();
+  if (t === 'visited') renderVisited();
+  if (t === 'settings') renderSettings();
+  renderMapPins();
+}
+
+/* ---------------- MAP TAB: saved places near me ---------------- */
+function filteredSaved() {
+  let arr = Object.values(D.places).filter(p => p.lat != null && (listsOf(p.id).length || p.visited));
+  if (ST.mapFilter !== 'all') { const l = D.lists.find(x => x.id === ST.mapFilter); arr = l ? arr.filter(p => l.ids.includes(p.id)) : arr; }
+  const q = ST.savedQ.trim().toLowerCase();
+  if (q) arr = arr.filter(p => [p.name, p.nameLocal, p.address, cat(p.cat).label, p.notes].join(' ').toLowerCase().includes(q));
+  return arr;
+}
+function renderNear() {
+  $('#mapcats').innerHTML = `<button class="chip ${ST.mapFilter === 'all' ? 'on' : ''}" data-mf="all">All saved</button>` +
+    D.lists.map(l => `<button class="chip ${ST.mapFilter === l.id ? 'on' : ''}" data-mf="${esc(l.id)}">★ ${esc(l.name)}</button>`).join('');
+  $('#maplist').innerHTML = `<button class="${ST.sort === 'near' ? 'on' : ''}" data-sort="near">Nearest</button><button class="${ST.sort === 'az' ? 'on' : ''}" data-sort="az">A–Z</button>`;
+  const arr = filteredSaved();
+  arr.forEach(p => p._d = relTo(p).d);
+  arr.sort(ST.sort === 'az' ? (a, b) => displayName(a).localeCompare(displayName(b)) : (a, b) => (a._d ?? 1e12) - (b._d ?? 1e12));
+  $('#nearsub').textContent = arr.length ? `${arr.length} saved place${arr.length > 1 ? 's' : ''} · distance from ${ST.me ? 'you' : 'the map centre'}${navigator.onLine ? '' : ' · offline'}` : '';
+  $('#nearlist').innerHTML = arr.length ? arr.map(p => rowHTML(p, { tick: true })).join('') :
+    `<div class="empty">${ST.savedQ ? 'No saved places match.' : 'Nothing saved yet. Open <b>Explore</b> to find things to do, then tap <b>Save</b>.'}</div>`;
+  renderMapPins();
+}
+
+/* ---------------- EXPLORE ---------------- */
+function renderExploreControls() {
+  const cats = EXCATS.filter(c => c.id !== 'ideas' || D.ideas.length);
+  $('#excats').innerHTML = cats.map(c => `<button class="chip ${ST.exCat === c.id ? 'on' : ''}" data-exc="${c.id}">${c.label}</button>`).join('');
+  $$('#exio button').forEach(b => b.classList.toggle('on', b.dataset.io === ST.exIO));
+  $('#exrad').innerHTML = RADII.map(r => `<option value="${r}" ${+S.radius === r ? 'selected' : ''}>Within ${radLabel(r)}</option>`).join('');
+  const c = ST.exCenter;
+  $('#exwhere').innerHTML = `Near <b>${esc(c ? c.label : 'map centre')}</b> · <a href="#" data-where="me">Use my location</a> · <a href="#" data-where="map">Use map centre</a>`;
+}
+function renderExplore() {
+  renderExploreControls();
+  if (!ST.exCenter) { ST.exCenter = ST.me ? Object.assign({ label: 'your location' }, ST.me) : Object.assign({ label: 'map centre' }, mapCenter()); runExplore(); return; }
+  renderExResults();
+}
+function renderExResults() {
+  let arr = ST.exResults;
+  if (ST.exIO) arr = arr.filter(p => p.io === ST.exIO || p.io === 'both' || !p.io);
+  $('#exlist').innerHTML = arr.map(p => rowHTML(p, { save: true, src: true, noOpen: !p.hours })).join('') ||
+    (ST.exBusy ? '' : '<div class="empty">No results here. Try a bigger distance, another category, or search for a place.</div>');
+  renderMapPins();
+}
+let exSeq = 0;
+async function runExplore() {
+  const seq = ++exSeq, c = ST.exCenter, ec = EXCATS.find(x => x.id === ST.exCat) || EXCATS[0], radius = +S.radius;
+  ST.exBusy = true; renderExploreControls();
+  const st = $('#exstatus'); st.className = 'status'; st.textContent = 'Searching…';
+  $('#exlist').innerHTML = '';
+  const out = [], notes = [];
+  // Claude ideas near the area (work offline too)
+  D.ideas.forEach(p => {
+    if (distM(c, p) <= radius && (!ec.cats || ec.cats.includes(p.cat) || ec.ideasOnly)) out.push(Object.assign({}, p, { _d: distM(c, p) }));
+  });
+  if (!ec.ideasOnly) {
+    if (!navigator.onLine) notes.push('You are offline: showing Claude ideas only.');
+    else if (ec.wiki) {
+      try {
+        const j = await wikiNearby(c, radius);
+        Object.values((j.query && j.query.pages) || {}).forEach(pg => {
+          if (!pg.coordinates) return;
+          const p = { id: 'wiki:' + pg.pageid, name: pg.title, lat: pg.coordinates[0].lat, lon: pg.coordinates[0].lon, desc: pg.extract || pg.description || '',
+            wiki: pg.fullurl, img: pg.thumbnail && pg.thumbnail.source, cat: catFromText(pg.description || pg.title), src: 'Wikipedia' };
+          if (p.cat === 'other') p.cat = 'sight';
+          p.io = cat(p.cat).io; p._d = distM(c, p); out.push(p);
+        });
+      } catch (e) { notes.push('Wikipedia did not respond (' + e.message + ').'); }
+    } else if (!S.apiKey) {
+      notes.push('Add your free OpenTripMap key in Settings to see things to do. Landmarks and search work without it.');
+    } else {
+      try {
+        let j;
+        try { j = await otmRadius(c, radius, ec.kinds, ec.rate); }
+        catch (e) { if (e.status === 400) j = await otmRadius(c, radius, 'interesting_places', ec.rate); else throw e; }
+        if (Array.isArray(j) && j.length < 6 && ec.rate === '2') { const j2 = await otmRadius(c, radius, ec.kinds, '1'); if (Array.isArray(j2)) j = j2; }
+        (Array.isArray(j) ? j : []).forEach(o => {
+          if (!o.name || !o.point) return;
+          const cc = catFromKinds(o.kinds);
+          out.push({ id: 'otm:' + o.xid, xid: o.xid, name: o.name, lat: o.point.lat, lon: o.point.lon, kinds: o.kinds, cat: cc, io: ioFromKinds(cc, o.kinds),
+            osm: o.osm, wikidata: o.wikidata, rate: o.rate, src: 'OpenTripMap', _d: o.dist != null ? o.dist : distM(c, { lat: o.point.lat, lon: o.point.lon }) });
+        });
+      } catch (e) {
+        notes.push(e.status === 401 || e.status === 403 ? 'OpenTripMap did not accept the API key. Check it in Settings.' :
+          e.name === 'AbortError' ? 'OpenTripMap took too long to answer. Try again.' : 'OpenTripMap did not respond (' + e.message + ').');
+      }
+    }
+  }
+  if (seq !== exSeq) return;
+  // de-duplicate by name+proximity, prefer saved copies
+  const seen = []; const res = [];
+  out.sort((a, b) => (b.rate ? String(b.rate).length : 0) - (a.rate ? String(a.rate).length : 0) || a._d - b._d);
+  for (const p of out) {
+    const key = (p.name || '').toLowerCase();
+    if (seen.some(s => s.key === key && distM(s, p) < 80)) continue;
+    seen.push({ key, lat: p.lat, lon: p.lon });
+    res.push(saved(p.id) ? Object.assign({}, p, saved(p.id)) : p);
+  }
+  if (ST.exCat === 'todo' || ST.exCat === 'sights') res.sort((a, b) => (+String(b.rate || '0').replace('h', '') - +String(a.rate || '0').replace('h', '')) || a._d - b._d);
+  else res.sort((a, b) => a._d - b._d);
+  ST.exResults = res; ST.exBusy = false;
+  st.className = 'status' + (notes.length && !res.length ? ' err' : '');
+  st.textContent = (res.length ? `${res.length} found within ${radLabel(radius)}. ` : '') + notes.join(' ');
+  renderExploreControls(); renderExResults();
+  if (ST.exView === 'map') fitTo(res.slice(0, 60));
+}
+function showExploreMap() {
+  ST.exView = 'map'; $$('#exview button').forEach(b => b.classList.toggle('on', b.dataset.v === 'map'));
+  $('#p-explore').hidden = true; $('#exback').hidden = false;
+  fitTo(ST.exResults.slice(0, 60));
+}
+function showExploreList() {
+  ST.exView = 'list'; $$('#exview button').forEach(b => b.classList.toggle('on', b.dataset.v === 'list'));
+  $('#p-explore').hidden = false; $('#exback').hidden = true; $('#exarea').hidden = true;
+}
+let sugTimer = null, sugSeq = 0;
+function onSearchInput() {
+  clearTimeout(sugTimer);
+  const q = $('#exq').value.trim();
+  if (q.length < 3) { $('#exsugg').hidden = true; return; }
+  sugTimer = setTimeout(() => doSuggest(q), 350);
+}
+async function doSuggest(q) {
+  const seq = ++sugSeq, box = $('#exsugg');
+  if (!navigator.onLine) { box.innerHTML = '<div class="empty">Search needs a connection. Offline, use the Map tab to search your saved places.</div>'; box.hidden = false; return; }
+  try {
+    const j = await photon(q, ST.me || mapCenter());
+    if (seq !== sugSeq) return;
+    ST.sugg = (j.features || []).map(f => photonPlace(f)).filter(Boolean);
+    box.innerHTML = ST.sugg.map((p, i) => `<button class="row" data-sug="${i}"><div class="ic ${p.isPoi ? cat(p.cat).cls : 'c-addr'}">${p.isPoi ? cat(p.cat).icon : '📍'}</div>
+      <div class="tx"><div class="nm">${esc(p.name)}</div><div class="s2">${esc(p.address || p.kindLabel || '')}</div></div><div class="dist">${relTo(p).txt}</div></button>`).join('') ||
+      '<div class="empty">No matches.</div>';
+    box.hidden = false;
+  } catch (e) { if (seq === sugSeq) { box.innerHTML = `<div class="empty">Search did not respond (${esc(e.message)}).</div>`; box.hidden = false; } }
+}
+function photonPlace(f) {
+  const pr = f.properties || {}, co = f.geometry && f.geometry.coordinates; if (!co) return null;
+  const isPoi = !!pr.name && !['place', 'highway', 'boundary', 'landuse'].includes(pr.osm_key) && pr.type !== 'street';
+  const address = [[pr.housenumber, pr.street].filter(Boolean).join(' '), pr.district || pr.locality, pr.city, pr.state, pr.country].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(', ');
+  const name = pr.name || [pr.housenumber, pr.street].filter(Boolean).join(' ') || pr.city || 'Place';
+  const c = isPoi ? catFromOsm(pr.osm_key, pr.osm_value) : 'other';
+  return { id: 'osm:' + (pr.osm_type || 'X') + (pr.osm_id || uid()), name, lat: co[1], lon: co[0], address, cat: c, io: cat(c).io, isPoi,
+    osm: pr.osm_type && pr.osm_id ? ({ N: 'node', W: 'way', R: 'relation' }[pr.osm_type] + '/' + pr.osm_id) : null,
+    kindLabel: (pr.osm_value || pr.type || '').replace(/_/g, ' '), src: 'OpenStreetMap', extent: pr.extent };
+}
+function pickSuggestion(p) {
+  $('#exsugg').hidden = true; $('#exq').blur();
+  ST.exCenter = { lat: p.lat, lon: p.lon, label: p.name };
+  if (MAP.map) {
+    if (p.extent && !p.isPoi) MAP.map.fitBounds([[p.extent[0], p.extent[3]], [p.extent[2], p.extent[1]]], { padding: 40, maxZoom: 15 });
+    else MAP.map.flyTo({ center: [p.lon, p.lat], zoom: p.isPoi ? 16 : 14 });
+  }
+  if (p.isPoi) { delete p.isPoi; openDetail(p); }
+  runExplore();
+}
+
+/* ---------------- DETAIL ---------------- */
+async function openDetail(p0) {
+  let p = saved(p0.id) ? Object.assign({}, p0, saved(p0.id)) : Object.assign({}, p0);
+  ST.detail = p; renderDetail(); $('#detail').hidden = false; $('#detail').scrollTop = 0;
+  if (MAP.map && p.lat != null) MAP.map.easeTo({ center: [p.lon, p.lat], zoom: Math.max(MAP.map.getZoom(), 14.5), duration: 400 });
+  // enrich online (once)
+  if (navigator.onLine && !p.enriched) {
+    const extra = {};
+    try {
+      if (p.xid && S.apiKey) {
+        const d = await otmDetails(p.xid);
+        if (d) {
+          if (d.address) extra.address = addrOf(d.address);
+          if (d.url) extra.url = d.url;
+          if (d.wikipedia) extra.wiki = d.wikipedia;
+          if (d.wikipedia_extracts && d.wikipedia_extracts.text) extra.desc = d.wikipedia_extracts.text;
+          else if (d.info && d.info.descr) extra.desc = d.info.descr.replace(/<[^>]+>/g, '');
+          if (d.preview && d.preview.source) extra.img = d.preview.source;
+          if (d.osm) extra.osm = d.osm;
+        }
+      }
+      const osm = extra.osm || p.osm;
+      if (osm) {
+        const t = await osmTags(osm).catch(() => null);
+        if (t) {
+          if (t.opening_hours) extra.hours = t.opening_hours;
+          if (!p.url && !extra.url && (t.website || t['contact:website'])) extra.url = t.website || t['contact:website'];
+          if (t.phone || t['contact:phone']) extra.phone = t.phone || t['contact:phone'];
+          if (!p.name && t['name:en']) extra.name = t['name:en'];
+          if (t.name && t.name !== p.name && t.name !== t['name:en']) extra.nameLocal = t.name;
+          if (t['name:fr'] && !extra.nameLocal) extra.nameLocal = t['name:fr'];
+          if (!p.address && !extra.address && t['addr:street']) extra.address = [[t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' '), t['addr:city']].filter(Boolean).join(', ');
+        }
+      }
+    } catch (e) { /* details are optional */ }
+    extra.enriched = true;
+    Object.keys(extra).forEach(k => { if (extra[k] == null || extra[k] === '') delete extra[k]; });
+    if (ST.detail && ST.detail.id === p.id) {
+      Object.assign(ST.detail, extra);
+      if (saved(p.id)) Object.assign(D.places[p.id], extra), persist();
+      const r = ST.exResults.find(x => x.id === p.id); if (r) Object.assign(r, extra);
+      renderDetail();
+    }
+  }
+}
+const DIRAPPS = { organic: 'Organic Maps', apple: 'Apple Maps', google: 'Google Maps' };
+function renderDetail() {
+  const p = ST.detail; if (!p) return;
+  const c = cat(p.cat), rel = relTo(p), sv = saved(p.id), ls = listsOf(p.id);
+  const hd = p.img ? `<img src="${esc(p.img)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : `<div class="bigic ${c.cls}">${c.icon}</div>`;
+  const ioSeg = `<span class="seg" id="dio">${['in', 'out', 'both'].map(x => `<button data-dio="${x}" class="${(p.io || 'both') === x ? 'on' : ''}">${{ in: 'Indoor', out: 'Outdoor', both: 'Both' }[x]}</button>`).join('')}</span>`;
+  const links = [p.url && `<a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">Website</a>`, p.wiki && `<a href="${esc(safeUrl(p.wiki))}" target="_blank" rel="noopener">Wikipedia</a>`].filter(Boolean).join(' · ');
+  $('#detail').innerHTML = `
+    <div class="d-hd ${p.img ? '' : c.cls}">${hd}<div class="d-top"><button class="rbtn" data-d="close" aria-label="Back">‹</button>
+      <button class="rbtn" data-d="showmap" aria-label="Show on map">🗺</button></div></div>
+    <div class="d-body">
+      <h1>${esc(displayName(p))}</h1>${altName(p) ? `<div class="alt">${esc(altName(p))}</div>` : '<div style="height:8px"></div>'}
+      <div class="bdl"><span class="badge">${c.icon} ${c.label}</span>${ioBadge(p.io)}${openBadge(p)}${rel.txt ? `<span class="badge">${rel.txt} ${rel.dir}</span>` : ''}</div>
+      <div class="acts">
+        <button class="btn pri" data-d="dir" id="dirbtn"><i>➤</i>Directions<small>in ${DIRAPPS[S.dirApp]}</small></button>
+        <button class="btn ${ls.length ? '' : 'sec'}" data-d="save"><i>${ls.length ? '★' : '＋'}</i>${ls.length ? (ls.length > 1 ? 'In ' + ls.length + ' lists' : 'Saved') : 'Save'}<small>${ls.length ? esc(ls[0].name) : 'to a list'}</small></button>
+        <button class="btn" data-d="share"><i>⇪</i>Organic Maps<small>open this place</small></button>
+      </div>
+      <div class="hint">Directions open your default app (Settings). Press and hold to pick another app.</div>
+      ${ls.length ? `<div class="lchips">${ls.map(l => `<span class="badge">★ ${esc(l.name)}</span>`).join('')}</div>` : ''}
+      <div class="box"><button class="vh" data-d="visit"><span class="tick ${p.visited ? 'y' : ''}">${p.visited ? '✓' : ''}</span>${p.visited ? 'Visited · ' + new Date(p.visitedAt || Date.now()).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) : 'Mark as visited'}</button>
+        <textarea id="dnotes" placeholder="Notes (saved on this device)">${esc(p.notes || '')}</textarea></div>
+      ${p.desc ? `<p class="desc">${esc(p.desc)}</p>` : ''}
+      <div class="dl">
+        <b>Category</b><span><select id="dcat">${CAT_KEYS.map(k => `<option value="${k}" ${p.cat === k ? 'selected' : ''}>${CATS[k].icon} ${CATS[k].label}</option>`).join('')}</select></span>
+        <b>Indoor?</b><span>${ioSeg}</span>
+        ${p.address ? `<b>Address</b><span>${esc(p.address)}</span>` : ''}
+        ${p.hours ? `<b>Hours</b><span>${esc(p.hours)}</span>` : ''}
+        ${p.price ? `<b>Price</b><span>${esc(p.price)}</span>` : ''}
+        ${p.phone ? `<b>Phone</b><span><a href="tel:${esc(p.phone.replace(/\s/g, ''))}">${esc(p.phone)}</a></span>` : ''}
+        ${links ? `<b>Links</b><span>${links}</span>` : ''}
+      </div>
+      <div class="srcnote">From ${esc(p.src || 'you')}${sv ? ' · saved ' + new Date(sv.savedAt).toLocaleDateString() : ''}${p.enriched || !navigator.onLine ? '' : ' · loading details…'}</div>
+      ${sv ? '<button class="btn danger sm" data-d="forget" style="margin-top:14px">Remove from all lists</button>' : ''}
+    </div>`;
+  wireDirButton();
+}
+function safeUrl(u) { u = String(u || ''); if (!/^https?:\/\//i.test(u)) u = 'https://' + u.replace(/^\/+/, ''); return u; }
+function closeDetail() { $('#detail').hidden = true; ST.detail = null; refreshCurrent(); }
+function refreshCurrent() {
+  if (ST.tab === 'map') renderNear(); else if (ST.tab === 'explore') renderExResults(); else if (ST.tab === 'lists') renderLists(); else if (ST.tab === 'visited') renderVisited();
+}
+function detailChanged(fields) {
+  const p = ST.detail; Object.assign(p, fields);
+  if (saved(p.id) || fields.visited || (fields.notes || '').trim()) { upsertPlace(p); Object.assign(D.places[p.id], fields); persist(); maybeDrop(p.id); }
+}
+function wireDirButton() {
+  const b = $('#dirbtn'); if (!b) return;
+  let t = null, long = false;
+  b.addEventListener('pointerdown', () => { long = false; t = setTimeout(() => { long = true; chooseApp(ST.detail); }, 550); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(e => b.addEventListener(e, () => clearTimeout(t)));
+  b.addEventListener('click', ev => { ev.stopPropagation(); if (long) return; openDirections(ST.detail, S.dirApp); });
+  b.addEventListener('contextmenu', ev => ev.preventDefault());
+}
+function dirUrl(p, app) {
+  const ll = p.lat + ',' + p.lon, n = encodeURIComponent(displayName(p) || 'Destination');
+  const mode = S.mode;
+  if (app === 'apple') return `https://maps.apple.com/?daddr=${ll}&dirflg=${{ walk: 'w', drive: 'd', transit: 'r', bike: 'w' }[mode]}&q=${n}`;
+  if (app === 'google') return `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=${{ walk: 'walking', drive: 'driving', transit: 'transit', bike: 'bicycling' }[mode]}`;
+  const type = { walk: 'pedestrian', drive: 'vehicle', transit: 'transit', bike: 'bicycle' }[mode];
+  if (ST.me) return `om://route?v=1&sll=${ST.me.lat},${ST.me.lon}&saddr=${encodeURIComponent('My location')}&dll=${ll}&daddr=${n}&type=${type}`;
+  return `om://map?v=1&ll=${ll}&n=${n}`;
+}
+function openDirections(p, app) { location.href = dirUrl(p, app); }
+function chooseApp(p) {
+  openSheet(`<h2>Directions with…</h2><div class="note" style="margin-top:0">Just this once. Change the default in Settings.</div>` +
+    Object.entries(DIRAPPS).map(([k, v]) => `<button class="opt" data-app="${k}"><span>${v}${k === S.dirApp ? ' <small class="mut">(default)</small>' : ''}</span><span>›</span></button>`).join('') +
+    `<button class="btn go" data-close="1">Cancel</button>`, ev => {
+    const a = ev.target.closest('[data-app]'); if (a) { closeSheet(); openDirections(p, a.dataset.app); }
+    if (ev.target.closest('[data-close]')) closeSheet();
+  });
+}
+
+/* ---------------- save to list ---------------- */
+function saveSheet(p, after) {
+  const draw = () => {
+    openSheet(`<h2>Save to a list</h2><div class="note" style="margin-top:0">${esc(displayName(p))}</div>` +
+      D.lists.map(l => `<button class="opt" data-l="${esc(l.id)}"><span>★ ${esc(l.name)} <small class="mut">${l.ids.length}</small></span><span class="ck ${l.ids.includes(p.id) ? 'y' : ''}">${l.ids.includes(p.id) ? '✓' : ''}</span></button>`).join('') +
+      `<input type="text" id="newl" placeholder="New list name (e.g. Montreal · must do)" maxlength="60"><button class="btn" data-new="1" style="width:100%">＋ Create list and add</button>
+       <button class="btn pri go" data-close="1">Done</button>`, ev => {
+      const l = ev.target.closest('[data-l]');
+      if (l) {
+        const L = D.lists.find(x => x.id === l.dataset.l);
+        if (L.ids.includes(p.id)) { L.ids = L.ids.filter(x => x !== p.id); persist(); maybeDrop(p.id); }
+        else { upsertPlace(p); L.ids.push(p.id); persist(); }
+        draw(); return;
+      }
+      if (ev.target.closest('[data-new]')) {
+        const name = $('#newl').value.trim(); if (!name) { $('#newl').focus(); return; }
+        const L = { id: uid(), name, ids: [] }; D.lists.push(L); upsertPlace(p); L.ids.push(p.id); persist(); draw(); return;
+      }
+      if (ev.target.closest('[data-close]')) { closeSheet(); after && after(); }
+    });
+  };
+  draw();
+}
+function quickSave(p) {
+  if (listsOf(p.id).length) { saveSheet(p, refreshCurrent); return; }
+  if (D.lists.length === 1) { upsertPlace(p); D.lists[0].ids.push(p.id); persist(); toast('Saved to ' + D.lists[0].name + ' · tap Saved to change lists'); refreshCurrent(); return; }
+  saveSheet(p, refreshCurrent);
+}
+
+/* ---------------- LISTS ---------------- */
+function curList() { let l = D.lists.find(x => x.id === ST.listId); if (!l) { l = D.lists[0]; ST.listId = l && l.id; } return l; }
+function renderLists() {
+  const L = curList();
+  $('#listchips').innerHTML = D.lists.map(l => `<button class="chip ${l.id === ST.listId ? 'on' : ''}" data-list="${esc(l.id)}">★ ${esc(l.name)} ${l.ids.length}</button>`).join('');
+  if (!L) return;
+  $('#listhead').innerHTML = `<h2>${esc(L.name)}</h2><span class="seg"><button data-lact="rename">Rename</button><button data-lact="delete">Delete</button></span>`;
+  const arr = L.ids.map(id => D.places[id]).filter(Boolean);
+  arr.forEach(p => p._d = relTo(p).d); arr.sort((a, b) => (a._d ?? 1e12) - (b._d ?? 1e12));
+  ST.sel = new Set([...ST.sel].filter(id => L.ids.includes(id)));
+  $('#listsub').innerHTML = arr.length ? `${arr.length} place${arr.length > 1 ? 's' : ''} · ${ST.sel.size ? ST.sel.size + ' selected · <a href="#" data-lact="clearsel">clear</a>' : 'tick places to export only some'}` : '';
+  $('#listrows').innerHTML = arr.map(p => rowHTML(p, { check: true, tick: true })).join('');
+  $('#listempty').hidden = !!arr.length; $('#listbar').hidden = !arr.length;
+}
+function newListSheet() {
+  openSheet(`<h2>New list</h2><input type="text" id="nl" placeholder="e.g. Montreal · must do" maxlength="60"><button class="btn pri go" data-ok="1">Create</button><button class="btn go" data-close="1">Cancel</button>`, ev => {
+    if (ev.target.closest('[data-ok]')) { const n = $('#nl').value.trim(); if (!n) return; const L = { id: uid(), name: n, ids: [] }; D.lists.push(L); ST.listId = L.id; persist(); closeSheet(); renderLists(); }
+    if (ev.target.closest('[data-close]')) closeSheet();
+  });
+  setTimeout(() => $('#nl') && $('#nl').focus(), 50);
+}
+function listAction(a) {
+  const L = curList(); if (!L) return;
+  if (a === 'clearsel') { ST.sel.clear(); renderLists(); return; }
+  if (a === 'rename') {
+    openSheet(`<h2>Rename list</h2><input type="text" id="rn" value="${esc(L.name)}" maxlength="60"><button class="btn pri go" data-ok="1">Save</button><button class="btn go" data-close="1">Cancel</button>`, ev => {
+      if (ev.target.closest('[data-ok]')) { const n = $('#rn').value.trim(); if (n) { L.name = n; persist(); } closeSheet(); renderLists(); }
+      if (ev.target.closest('[data-close]')) closeSheet();
+    });
+  }
+  if (a === 'delete') {
+    openSheet(`<h2>Delete “${esc(L.name)}”?</h2><div class="note">The list is removed from this device. Places that are in other lists, visited, or have notes are kept. This cannot be undone.</div>
+      <button class="btn pri go" data-ok="1">Delete list</button><button class="btn go" data-close="1">Cancel</button>`, ev => {
+      if (ev.target.closest('[data-ok]')) {
+        const ids = L.ids; D.lists = D.lists.filter(x => x !== L);
+        if (!D.lists.length) D.lists.push({ id: uid(), name: 'My places', ids: [] });
+        ids.forEach(maybeDrop); ST.listId = D.lists[0].id; persist(); closeSheet(); renderLists();
+      }
+      if (ev.target.closest('[data-close]')) closeSheet();
+    });
+  }
+}
+
+/* ---------------- EXPORT (KML / KMZ / GPX) ---------------- */
+const XE = s => String(s ?? '').replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
+function placeText(p, notes) {
+  const parts = [];
+  if (altName(p)) parts.push(altName(p));
+  parts.push(cat(p.cat).label + (p.io === 'in' ? ' · Indoor' : p.io === 'out' ? ' · Outdoor' : ''));
+  if (notes && p.notes) parts.push('Notes: ' + p.notes);
+  if (notes && p.visited) parts.push('Visited ' + new Date(p.visitedAt || Date.now()).toLocaleDateString());
+  if (p.desc) parts.push(p.desc.length > 600 ? p.desc.slice(0, 597) + '…' : p.desc);
+  if (p.address) parts.push(p.address);
+  if (p.hours) parts.push('Hours: ' + p.hours);
+  if (p.price) parts.push('Price: ' + p.price);
+  if (p.url) parts.push(safeUrl(p.url));
+  if (p.wiki) parts.push(safeUrl(p.wiki));
+  return parts.join('\n');
+}
+function buildKML(name, places, o) {
+  const colours = [...new Set(Object.values(CATS).map(c => c.kml))];
+  const styles = colours.map(c => `  <Style id="placemark-${c}">\n    <IconStyle>\n      <Icon>\n        <href>https://omaps.app/placemarks/placemark-${c}.png</href>\n      </Icon>\n    </IconStyle>\n  </Style>`).join('\n');
+  const pms = places.map(p => `  <Placemark>
+    <name>${XE(displayName(p))}</name>
+    <description>${XE(placeText(p, o.notes))}</description>
+    <styleUrl>#placemark-${o.colours ? cat(p.cat).kml : 'red'}</styleUrl>
+    <Point><coordinates>${(+p.lon).toFixed(6)},${(+p.lat).toFixed(6)}</coordinates></Point>
+  </Placemark>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">\n<Document>\n${styles}\n  <name>${XE(name)}</name>\n  <description>Exported from Travel Map, ${new Date().toLocaleDateString()}</description>\n  <visibility>1</visibility>\n${pms}\n</Document>\n</kml>\n`;
+}
+function buildGPX(name, places, o) {
+  const w = places.map(p => `  <wpt lat="${(+p.lat).toFixed(6)}" lon="${(+p.lon).toFixed(6)}">\n    <name>${XE(displayName(p))}</name>\n    <desc>${XE(placeText(p, o.notes))}</desc>\n    <type>${XE(cat(p.cat).label)}</type>\n  </wpt>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Travel Map" xmlns="http://www.topografix.com/GPX/1/1">\n  <metadata><name>${XE(name)}</name></metadata>\n${w}\n</gpx>\n`;
+}
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zipOne(name, data) { // single stored (uncompressed) file — enough for a KMZ
+  const nb = new TextEncoder().encode(name), crc = crc32(data), n = data.length;
+  const lh = new DataView(new ArrayBuffer(30)); lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(8, 0, true);
+  lh.setUint32(14, crc, true); lh.setUint32(18, n, true); lh.setUint32(22, n, true); lh.setUint16(26, nb.length, true);
+  const cd = new DataView(new ArrayBuffer(46)); cd.setUint32(0, 0x02014b50, true); cd.setUint16(4, 20, true); cd.setUint16(6, 20, true);
+  cd.setUint32(16, crc, true); cd.setUint32(20, n, true); cd.setUint32(24, n, true); cd.setUint16(28, nb.length, true); cd.setUint32(42, 0, true);
+  const cdOff = 30 + nb.length + n, cdLen = 46 + nb.length;
+  const end = new DataView(new ArrayBuffer(22)); end.setUint32(0, 0x06054b50, true); end.setUint16(8, 1, true); end.setUint16(10, 1, true);
+  end.setUint32(12, cdLen, true); end.setUint32(16, cdOff, true);
+  return new Blob([lh, nb, data, cd, nb, end], { type: 'application/vnd.google-earth.kmz' });
+}
+const fileSafe = s => (String(s || 'Travel Map').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'Travel Map').slice(0, 60);
+async function shareFile(blob, filename, title) {
+  const file = new File([blob], filename, { type: blob.type });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title }); return 'shared'; }
+  } catch (e) { if (e.name === 'AbortError') return 'cancelled'; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  return 'downloaded';
+}
+function exportSheet(listId) {
+  const L = D.lists.find(x => x.id === listId) || curList(); if (!L) return;
+  const all = L.ids.map(id => D.places[id]).filter(p => p && p.lat != null);
+  const o = { scope: ST.sel.size ? 'sel' : 'all', notes: true, colours: true, fmt: 'kml' };
+  const draw = () => {
+    const n = o.scope === 'sel' ? all.filter(p => ST.sel.has(p.id)).length : all.length;
+    openSheet(`<h2>Export to Organic Maps</h2><div class="note" style="margin-top:0">Becomes a bookmark list called “${esc(L.name)}”</div>
+      <button class="opt" data-o="scope:all"><span>Whole list (${all.length})</span><span class="rd ${o.scope === 'all' ? 'y' : ''}"></span></button>
+      <button class="opt" data-o="scope:sel" ${ST.sel.size ? '' : 'disabled'}><span>Selected only (${ST.sel.size})${ST.sel.size ? '' : ' <small class="mut">tick places first</small>'}</span><span class="rd ${o.scope === 'sel' ? 'y' : ''}"></span></button>
+      <button class="opt" data-o="notes"><span>Include notes and descriptions</span><span class="sw ${o.notes ? 'y' : ''}"></span></button>
+      <button class="opt" data-o="colours"><span>Colour bookmarks by category</span><span class="sw ${o.colours ? 'y' : ''}"></span></button>
+      <div class="opt"><span>Format</span><span class="seg">${['kml', 'kmz', 'gpx'].map(f => `<button data-o="fmt:${f}" class="${o.fmt === f ? 'on' : ''}">${f.toUpperCase()}</button>`).join('')}</span></div>
+      <button class="btn pri go" data-go="1" ${n ? '' : 'disabled'}>⇪ Export ${n} place${n === 1 ? '' : 's'}</button>
+      <div class="note">On iPhone the share sheet opens: choose <b>Import with Organic Maps</b> (scroll the app row, or tap <b>More</b>). If it doesn't appear, choose <b>Save to Files</b>, then open the file from Files. KML keeps colours; GPX works in most map apps.</div>
+      <button class="btn go" data-close="1">Close</button>`, async ev => {
+      const b = ev.target.closest('[data-o]');
+      if (b && !b.disabled) {
+        const [k, v] = b.dataset.o.split(':');
+        if (v) o[k] = v; else o[k] = !o[k];
+        draw(); return;
+      }
+      if (ev.target.closest('[data-close]')) { closeSheet(); return; }
+      if (ev.target.closest('[data-go]')) {
+        const places = o.scope === 'sel' ? all.filter(p => ST.sel.has(p.id)) : all;
+        if (!places.length) return;
+        const base = fileSafe(L.name);
+        let blob, fname;
+        if (o.fmt === 'gpx') { blob = new Blob([buildGPX(L.name, places, o)], { type: 'application/gpx+xml' }); fname = base + '.gpx'; }
+        else {
+          const kml = buildKML(L.name, places, o);
+          if (o.fmt === 'kmz') { blob = zipOne('doc.kml', new TextEncoder().encode(kml)); fname = base + '.kmz'; }
+          else { blob = new Blob([kml], { type: 'application/vnd.google-earth.kml+xml' }); fname = base + '.kml'; }
+        }
+        const r = await shareFile(blob, fname, L.name);
+        if (r !== 'cancelled') { closeSheet(); toast(r === 'shared' ? 'Exported ' + places.length + ' places' : 'Saved ' + fname + ' — open it with Organic Maps'); }
+      }
+    });
+  };
+  draw();
+}
+
+/* ---------------- VISITED ---------------- */
+function renderVisited() {
+  const arr = Object.values(D.places).filter(p => p.visited).sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+  $('#vissub').textContent = arr.length ? `${arr.length} place${arr.length > 1 ? 's' : ''} visited · newest first` : '';
+  $('#visrows').innerHTML = arr.map(p => rowHTML(p, { tick: true, noOpen: true, extra: new Date(p.visitedAt || Date.now()).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + (p.notes ? ' · ' + esc(p.notes.slice(0, 60)) : '') })).join('') ||
+    '<div class="empty">Places you mark as visited appear here, with your notes. Open a place and tap <b>Mark as visited</b>.</div>';
+}
+
+/* ---------------- SETTINGS ---------------- */
+function sw(on) { return `<span class="sw ${on ? 'y' : ''}"></span>`; }
+function renderSettings() {
+  const segBtn = (k, v, label) => `<button data-set="${k}:${v}" class="${String(S[k]) === String(v) ? 'on' : ''}">${label}</button>`;
+  $('#settings').innerHTML = `<h1>Settings</h1>
+  <div class="gl">Appearance</div><div class="grp">
+    <div class="ap">${[['warm', 'w', 'Warm light'], ['bright', 'b', 'Bright light'], ['dark', 'd', 'Dark']].map(([v, c, l]) => `<button class="${c} ${S.appearance === v ? 'on' : ''}" data-set="appearance:${v}"><i></i>${l}</button>`).join('')}</div>
+    <button class="it" data-toggle="matchPhone"><span>Match phone<small>Dark at night, your light choice by day</small></span>${sw(S.matchPhone)}</button>
+    <button class="it" data-toggle="big"><span>Big buttons<small>Bigger text and buttons for gloves</small></span>${sw(S.big)}</button></div>
+  <div class="gl">Map and places</div><div class="grp">
+    <div class="it"><span>Distance</span><span class="seg">${segBtn('units', 'km', 'km')}${segBtn('units', 'mi', 'miles')}</span></div>
+    <button class="it" data-toggle="showEn"><span>Show English names<small>Local name shown underneath</small></span>${sw(S.showEn)}</button>
+    <div class="it"><span>Directions app<small>The Directions button opens this</small></span><select id="setdir">${Object.entries(DIRAPPS).map(([k, v]) => `<option value="${k}" ${S.dirApp === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    <div class="it"><span>Travel mode</span><select id="setmode">${[['walk', 'Walking'], ['transit', 'Public transport'], ['drive', 'Driving'], ['bike', 'Cycling']].map(([k, v]) => `<option value="${k}" ${S.mode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>
+  <div class="gl">Organic Maps</div><div class="grp">
+    <button class="it" data-act="export"><span class="lk">⇪ Export a list to Organic Maps</span><span class="v">KML ›</span></button></div>
+  <div class="gl">Find things to do</div><div class="grp">
+    <div class="it"><span style="flex:none">OpenTripMap key</span><input type="password" id="setkey" value="${esc(S.apiKey)}" placeholder="Paste your free key" autocomplete="off" spellcheck="false"><button class="btn sm" data-act="showkey">Show</button></div>
+    <div class="it"><small>Free key from dev.opentripmap.org. It is stored only on this device and is not included in backups.</small></div></div>
+  <div class="gl">Your data</div><div class="grp">
+    <button class="it" data-act="ideas"><span class="lk">📄 Import ideas file from Claude</span><span class="v">${D.ideas.length ? D.ideas.length + ' ideas ›' : '›'}</span></button>
+    ${D.ideas.length ? '<button class="it" data-act="clearideas"><span>Clear Claude ideas</span><span class="v">›</span></button>' : ''}
+    <button class="it" data-act="backup"><span>Back up saved places<small>${Object.keys(D.places).length} places · ${D.lists.length} lists</small></span><span class="v">Export ›</span></button>
+    <button class="it" data-act="restore"><span>Restore from a backup</span><span class="v">Import ›</span></button></div>
+  <div class="gl">About</div><div class="grp"><div class="it"><small>Travel Map ${VERSION}. Map © OpenStreetMap contributors, tiles by OpenFreeMap. Places from OpenTripMap, OpenStreetMap (Photon, Overpass) and Wikipedia. Everything you save stays on this device.</small></div></div>
+  <div style="height:20px"></div>`;
+}
+function settingsClick(ev) {
+  const t = ev.target.closest('[data-toggle]'); if (t) { S[t.dataset.toggle] = !S[t.dataset.toggle]; saveSettings(); applyTheme(); renderSettings(); return; }
+  const s = ev.target.closest('[data-set]'); if (s) { const [k, v] = s.dataset.set.split(':'); S[k] = v; saveSettings(); applyTheme(); renderSettings(); return; }
+  const a = ev.target.closest('[data-act]'); if (!a) return;
+  const act = a.dataset.act;
+  if (act === 'showkey') { const i = $('#setkey'); i.type = i.type === 'password' ? 'text' : 'password'; a.textContent = i.type === 'password' ? 'Show' : 'Hide'; }
+  if (act === 'export') { setTab('lists'); exportSheet(ST.listId); }
+  if (act === 'ideas') pickFile('.json,.csv,application/json,text/csv,text/plain', importIdeas);
+  if (act === 'clearideas') { D.ideas = []; persist(); renderSettings(); toast('Claude ideas cleared'); }
+  if (act === 'backup') backup();
+  if (act === 'restore') pickFile('.json,application/json', restore);
+}
+function pickFile(accept, cb) {
+  const f = $('#filein'); f.value = ''; f.accept = accept;
+  f.onchange = async () => { const file = f.files && f.files[0]; if (!file) return; try { cb(await file.text(), file.name); } catch (e) { toast('Could not read the file: ' + e.message); } };
+  f.click();
+}
+async function backup() {
+  const S2 = Object.assign({}, S); delete S2.apiKey;
+  const blob = new Blob([JSON.stringify({ app: 'travel-map', version: 1, exported: new Date().toISOString(), data: D, settings: S2 }, null, 1)], { type: 'application/json' });
+  const r = await shareFile(blob, 'Travel Map backup ' + new Date().toISOString().slice(0, 10) + '.json', 'Travel Map backup');
+  if (r !== 'cancelled') toast('Backup ready');
+}
+function restore(text) {
+  let j; try { j = JSON.parse(text); } catch (e) { toast('That is not a Travel Map backup file.'); return; }
+  if (!j || j.app !== 'travel-map' || !j.data) { toast('That is not a Travel Map backup file.'); return; }
+  openSheet(`<h2>Restore backup</h2><div class="note">${Object.keys(j.data.places || {}).length} places, ${(j.data.lists || []).length} lists, from ${esc((j.exported || '').slice(0, 10))}.</div>
+    <button class="btn pri go" data-m="merge">Merge with what's here</button><button class="btn go" data-m="replace">Replace everything here</button><button class="btn go" data-close="1">Cancel</button>`, ev => {
+    const m = ev.target.closest('[data-m]');
+    if (m) {
+      if (m.dataset.m === 'replace') D = { places: j.data.places || {}, lists: j.data.lists || [], ideas: j.data.ideas || [] };
+      else {
+        Object.assign(D.places, j.data.places || {});
+        (j.data.lists || []).forEach(l => { const cur = D.lists.find(x => x.id === l.id || x.name === l.name); if (cur) cur.ids = [...new Set([...cur.ids, ...l.ids])]; else D.lists.push(l); });
+        (j.data.ideas || []).forEach(i => { if (!D.ideas.some(x => x.id === i.id)) D.ideas.push(i); });
+      }
+      if (!D.lists.length) D.lists.push({ id: uid(), name: 'My places', ids: [] });
+      persist(); closeSheet(); toast('Backup restored'); renderSettings();
+    }
+    if (ev.target.closest('[data-close]')) closeSheet();
+  });
+}
+
+/* ---------------- Claude ideas import ---------------- */
+function parseCSV(text) {
+  const rows = []; let row = [], f = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += ch; }
+    else if (ch === '"') q = true; else if (ch === ',') { row.push(f); f = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; }
+    else f += ch;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  const head = (rows.shift() || []).map(h => h.trim().toLowerCase());
+  return rows.filter(r => r.some(x => x.trim())).map(r => Object.fromEntries(head.map((h, i) => [h, (r[i] || '').trim()])));
+}
+function ideaFrom(o, i, src) {
+  const g = (...ks) => { for (const k of ks) if (o[k] != null && o[k] !== '') return o[k]; return ''; };
+  const lat = parseFloat(g('lat', 'latitude')), lon = parseFloat(g('lon', 'lng', 'longitude'));
+  const name = String(g('name', 'title')).trim();
+  if (!name || isNaN(lat) || isNaN(lon)) return null;
+  const c = catFromText(g('category', 'cat', 'type'));
+  let links = g('links', 'url', 'website'); if (Array.isArray(links)) links = links[0]; links = String(links || '').split(/[\s,|]+/)[0];
+  return { id: 'idea:' + (g('id') || (name + lat.toFixed(4) + lon.toFixed(4)).toLowerCase().replace(/[^a-z0-9.]+/g, '')), name,
+    nameLocal: String(g('name_fr', 'name_local', 'namelocal', 'local_name', 'french_name')).trim() || undefined,
+    lat, lon, cat: c, io: g('io', 'indoor_outdoor', 'indoor', 'setting') ? ioFromText(g('io', 'indoor_outdoor', 'indoor', 'setting')) : cat(c).io,
+    address: String(g('address')).trim(), desc: String(g('description', 'desc', 'notes', 'why')).trim(), hours: String(g('hours', 'opening_hours')).trim(),
+    price: String(g('price', 'price_note', 'cost')).trim(), url: links || undefined, src: 'Claude file' + (src ? ' · ' + src : ''), enriched: true };
+}
+function importIdeas(text, fname) {
+  let items = [], listName = '';
+  const t = text.trim();
+  try {
+    if (t.startsWith('{') || t.startsWith('[')) {
+      const j = JSON.parse(t); const arr = Array.isArray(j) ? j : (j.places || j.ideas || j.items || []);
+      listName = Array.isArray(j) ? '' : (j.list || j.name || j.title || '');
+      items = arr.map((o, i) => ideaFrom(o, i, listName)).filter(Boolean);
+    } else items = parseCSV(t).map((o, i) => ideaFrom(o, i, '')).filter(Boolean);
+  } catch (e) { toast('Could not read that file: ' + e.message); return; }
+  if (!items.length) { toast('No places found in that file. Each needs a name, lat and lon.'); return; }
+  let added = 0;
+  items.forEach(p => { const k = D.ideas.findIndex(x => x.id === p.id || (x.name === p.name && distM(x, p) < 50)); if (k >= 0) D.ideas[k] = Object.assign(D.ideas[k], p); else { D.ideas.push(p); added++; } });
+  persist();
+  listName = listName || (fname || 'Claude ideas').replace(/\.(json|csv|txt)$/i, '');
+  openSheet(`<h2>Imported ${items.length} idea${items.length > 1 ? 's' : ''}</h2>
+    <div class="note">${added} new. They now appear in <b>Explore</b> (marked “Claude file”) when you search near them, even offline. Use the 📄 Claude ideas chip to see only these.</div>
+    <button class="btn go" data-addall="1">＋ Also add all to a list called “${esc(listName)}”</button>
+    <button class="btn pri go" data-explore="1">Show them in Explore</button><button class="btn go" data-close="1">Done</button>`, ev => {
+    if (ev.target.closest('[data-addall]')) {
+      let L = D.lists.find(l => l.name === listName); if (!L) { L = { id: uid(), name: listName, ids: [] }; D.lists.push(L); }
+      items.forEach(p => { upsertPlace(p); if (!L.ids.includes(p.id)) L.ids.push(p.id); }); persist(); closeSheet(); toast('Added to ' + listName);
+    }
+    if (ev.target.closest('[data-explore]')) {
+      closeSheet(); const c = items.reduce((a, p) => ({ lat: a.lat + p.lat / items.length, lon: a.lon + p.lon / items.length }), { lat: 0, lon: 0 });
+      const far = Math.max(...items.map(p => distM(c, p))); S.radius = RADII.find(r => r >= far) || 10000; saveSettings();
+      ST.exCenter = Object.assign({ label: listName }, c); ST.exCat = 'ideas'; setTab('explore'); runExplore(); if (MAP.map) fitTo(items);
+    }
+    if (ev.target.closest('[data-close]')) closeSheet();
+  });
+  renderSettings();
+}
+
+/* ---------------- events ---------------- */
+function wire() {
+  $('#tabs').addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (b) { closeDetail(); setTab(b.dataset.tab); } });
+  $('#locate').addEventListener('click', () => startGeo(true));
+  $('#scrim').addEventListener('click', closeSheet);
+  // sheet size on phone
+  $('#grab').addEventListener('click', () => { const s = $('#p-map'); s.dataset.size = { peek: 'half', half: 'full', full: 'peek' }[s.dataset.size] || 'half'; });
+  // open rows anywhere
+  document.addEventListener('click', e => {
+    const chk = e.target.closest('[data-check]');
+    if (chk) { e.stopPropagation(); const id = chk.dataset.check; ST.sel.has(id) ? ST.sel.delete(id) : ST.sel.add(id); renderLists(); return; }
+    const sv = e.target.closest('[data-save]');
+    if (sv) { e.stopPropagation(); const p = findPlace(sv.dataset.save); if (p) quickSave(p); return; }
+    const op = e.target.closest('[data-open]');
+    if (op && !e.target.closest('#detail')) { const p = findPlace(op.dataset.open); if (p) openDetail(p); }
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('.row[data-open]')) e.target.click(); if (e.key === 'Escape') { if (!$('#sheet2').hidden) closeSheet(); else if (!$('#detail').hidden) closeDetail(); } });
+  // map tab
+  $('#savedq').addEventListener('input', e => { ST.savedQ = e.target.value; renderNear(); });
+  $('#mapcats').addEventListener('click', e => { const b = e.target.closest('[data-mf]'); if (b) { ST.mapFilter = b.dataset.mf; renderNear(); fitTo(filteredSaved()); } });
+  $('#maplist').addEventListener('click', e => { const b = e.target.closest('[data-sort]'); if (b) { ST.sort = b.dataset.sort; renderNear(); } });
+  // explore
+  $('#exform').addEventListener('submit', e => { e.preventDefault(); const q = $('#exq').value.trim(); if (q.length >= 2) doSuggest(q); });
+  $('#exq').addEventListener('input', onSearchInput);
+  $('#exsugg').addEventListener('click', e => { const b = e.target.closest('[data-sug]'); if (b) pickSuggestion(ST.sugg[+b.dataset.sug]); });
+  $('#excats').addEventListener('click', e => { const b = e.target.closest('[data-exc]'); if (b) { ST.exCat = b.dataset.exc; runExplore(); } });
+  $('#exio').addEventListener('click', e => { const b = e.target.closest('[data-io]'); if (b) { ST.exIO = b.dataset.io; renderExploreControls(); renderExResults(); } });
+  $('#exrad').addEventListener('change', e => { S.radius = +e.target.value; saveSettings(); runExplore(); });
+  $('#exwhere').addEventListener('click', e => {
+    const a = e.target.closest('[data-where]'); if (!a) return; e.preventDefault();
+    if (a.dataset.where === 'me') { if (!ST.me) { startGeo(true); toast('Finding your location…'); waitForMe().then(ok => { if (ok) { ST.exCenter = Object.assign({ label: 'your location' }, ST.me); runExplore(); } }); return; } ST.exCenter = Object.assign({ label: 'your location' }, ST.me); }
+    else ST.exCenter = Object.assign({ label: 'map centre' }, mapCenter());
+    runExplore();
+  });
+  $('#exview').addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (!b) return; b.dataset.v === 'map' ? showExploreMap() : showExploreList(); });
+  $('#exback').addEventListener('click', showExploreList);
+  $('#exarea').addEventListener('click', () => { ST.exCenter = Object.assign({ label: 'this map area' }, mapCenter()); $('#exarea').hidden = true; runExplore(); });
+  // lists
+  $('#newlist').addEventListener('click', newListSheet);
+  $('#listchips').addEventListener('click', e => { const b = e.target.closest('[data-list]'); if (b) { ST.listId = b.dataset.list; ST.sel.clear(); renderLists(); renderMapPins(); } });
+  $('#p-lists').addEventListener('click', e => { const a = e.target.closest('[data-lact]'); if (a) { e.preventDefault(); listAction(a.dataset.lact); } });
+  $('#exportbtn').addEventListener('click', () => exportSheet(ST.listId));
+  // settings
+  $('#settings').addEventListener('click', settingsClick);
+  $('#settings').addEventListener('change', e => {
+    if (e.target.id === 'setdir') { S.dirApp = e.target.value; saveSettings(); }
+    if (e.target.id === 'setmode') { S.mode = e.target.value; saveSettings(); }
+  });
+  $('#settings').addEventListener('input', e => { if (e.target.id === 'setkey') { S.apiKey = e.target.value.trim(); saveSettings(); } });
+  // detail
+  $('#detail').addEventListener('click', e => {
+    const b = e.target.closest('[data-d]'); if (b) {
+      const p = ST.detail, a = b.dataset.d;
+      if (a === 'close') closeDetail();
+      if (a === 'save') saveSheet(p, () => { renderDetail(); });
+      if (a === 'share') location.href = `om://map?v=1&ll=${p.lat},${p.lon}&n=${encodeURIComponent(displayName(p))}`;
+      if (a === 'showmap') { $('#detail').hidden = true; if (MAP.map) MAP.map.flyTo({ center: [p.lon, p.lat], zoom: 16 }); if (innerWidth < 900) { if (ST.tab === 'map') $('#p-map').dataset.size = 'peek'; else if (ST.tab === 'explore') showExploreMap(); } }
+      if (a === 'visit') { const v = !p.visited; detailChanged({ visited: v, visitedAt: v ? Date.now() : null }); renderDetail(); }
+      if (a === 'forget') { D.lists.forEach(l => l.ids = l.ids.filter(x => x !== p.id)); delete D.places[p.id]; persist(); toast('Removed'); closeDetail(); }
+    }
+    const io = e.target.closest('[data-dio]'); if (io) { detailChanged({ io: io.dataset.dio }); renderDetail(); }
+  });
+  $('#detail').addEventListener('change', e => { if (e.target.id === 'dcat') { detailChanged({ cat: e.target.value }); renderDetail(); } });
+  $('#detail').addEventListener('input', e => { if (e.target.id === 'dnotes') { detailChanged({ notes: e.target.value }); } });
+  window.addEventListener('online', () => { mapMsg('Back online'); refreshCurrent(); });
+  window.addEventListener('offline', () => { mapMsg('Offline: saved places and Claude ideas still work'); refreshCurrent(); });
+}
+function waitForMe(ms = 12000) { return new Promise(res => { const t0 = Date.now(); const iv = setInterval(() => { if (ST.me) { clearInterval(iv); res(true); } else if (Date.now() - t0 > ms) { clearInterval(iv); res(false); } }, 300); }); }
+function findPlace(id) { return D.places[id] || ST.exResults.find(p => p.id === id) || D.ideas.find(p => p.id === id) || (ST.detail && ST.detail.id === id ? ST.detail : null); }
+
+/* ---------------- start ---------------- */
+(async function start() {
+  // floating "search this area" chip for explore map view
+  const area = document.createElement('button'); area.id = 'exarea'; area.className = 'floatchip'; area.hidden = true; area.textContent = '🔎 Search this area';
+  area.style.bottom = 'calc(env(safe-area-inset-bottom) + 146px)'; document.body.appendChild(area);
+  applyTheme();
+  await loadData();
+  ST.listId = D.lists[0] && D.lists[0].id;
+  wire(); initMap(); setTab('map');
+  if (Object.keys(D.places).length === 0 && !S.apiKey) setTimeout(() => toast('Tip: add your free OpenTripMap key in Settings, then open Explore.', 4500), 800);
+  // start location quietly if already allowed
+  try { if (navigator.permissions) { const p = await navigator.permissions.query({ name: 'geolocation' }); if (p.state === 'granted') startGeo(false); } } catch (e) {}
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();

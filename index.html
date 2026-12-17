@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Travel Map</title>
+<meta name="description" content="Find things to do, save them to lists, and export them to Organic Maps.">
+<meta name="theme-color" content="#f3f5f8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Travel Map">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body class="t-bright">
+<div id="app">
+  <div id="map" aria-label="Map"></div>
+  <div id="mapmsg" class="mapmsg" hidden></div>
+  <button id="locate" class="fab" title="Centre on my location" aria-label="Centre on my location">◎</button>
+
+  <aside id="side">
+    <nav id="tabs" class="tabbar" aria-label="Main">
+      <button data-tab="map" class="on"><i>🗺</i><span>Map</span></button>
+      <button data-tab="explore"><i>🔎</i><span>Explore</span></button>
+      <button data-tab="lists"><i>★</i><span>Lists</span></button>
+      <button data-tab="visited"><i>✓</i><span>Visited</span></button>
+      <button data-tab="settings"><i>⚙</i><span>Settings</span></button>
+    </nav>
+
+    <!-- MAP TAB: saved places near me -->
+    <section id="p-map" class="panel sheet" data-size="half">
+      <div class="grab" id="grab" title="Resize"><span></span></div>
+      <div class="pad">
+        <div class="search"><span>🔍</span><input id="savedq" type="search" placeholder="Search saved places" autocomplete="off"></div>
+        <div class="chips" id="mapcats"></div>
+        <div class="hrow"><h2>Near me</h2><span class="seg" id="maplist"></span></div>
+        <div class="sub" id="nearsub"></div>
+        <div id="nearlist" class="rows"></div>
+      </div>
+    </section>
+
+    <!-- EXPLORE TAB -->
+    <section id="p-explore" class="panel full" hidden>
+      <div class="pad">
+        <div class="hrow"><h1>Explore</h1><span class="seg" id="exview"><button data-v="list" class="on">List</button><button data-v="map">Map</button></span></div>
+        <form class="search" id="exform"><span>🔍</span><input id="exq" type="search" placeholder="Search places or an address" autocomplete="off" enterkeyhint="search"></form>
+        <div id="exsugg" class="rows sugg" hidden></div>
+        <div class="chips" id="excats"></div>
+        <div class="ctl">
+          <span class="seg" id="exio"><button data-io="in">Indoor</button><button data-io="out">Outdoor</button><button data-io="" class="on">Both</button></span>
+          <select id="exrad" aria-label="Search distance"></select>
+        </div>
+        <div class="srcs" id="exwhere"></div>
+        <div id="exstatus" class="status"></div>
+        <div id="exlist" class="rows"></div>
+      </div>
+    </section>
+    <button id="exback" class="floatchip" hidden>☰ Back to results</button>
+
+    <!-- LISTS TAB -->
+    <section id="p-lists" class="panel full" hidden>
+      <div class="pad">
+        <div class="hrow"><h1>Lists</h1><button class="btn sm" id="newlist">＋ New list</button></div>
+        <div class="chips" id="listchips"></div>
+        <div class="hrow" id="listhead"></div>
+        <div class="sub" id="listsub"></div>
+        <div id="listrows" class="rows"></div>
+        <div class="empty" id="listempty" hidden>No places in this list yet. Find some in <b>Explore</b> and tap <b>Save</b>.</div>
+      </div>
+      <div class="bar" id="listbar">
+        <button class="btn pri" id="exportbtn">⇪ Export to Organic Maps</button>
+      </div>
+    </section>
+
+    <!-- VISITED TAB -->
+    <section id="p-visited" class="panel full" hidden>
+      <div class="pad">
+        <h1>Visited</h1>
+        <div class="sub" id="vissub"></div>
+        <div id="visrows" class="rows"></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS TAB -->
+    <section id="p-settings" class="panel full" hidden>
+      <div class="pad" id="settings"></div>
+    </section>
+  </aside>
+
+  <!-- Place details -->
+  <section id="detail" class="overlay" hidden aria-modal="true" role="dialog"></section>
+  <!-- Generic bottom sheet (save to list, export, choose app…) -->
+  <div id="scrim" class="scrim" hidden></div>
+  <section id="sheet2" class="sheet2" hidden role="dialog" aria-modal="true"></section>
+  <div id="toast" class="toast" hidden></div>
+  <input type="file" id="filein" hidden>
+</div>
+<script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

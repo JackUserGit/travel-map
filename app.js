@@ -2,7 +2,7 @@
    Single-file app, no build step. Data stays on this device (IndexedDB + localStorage). */
 'use strict';
 
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -207,12 +207,12 @@ function wvParse(wikitext, pageTitle) {
     const tier = /budget|cheap/i.test(sub) ? 1 : /mid/i.test(sub) ? 2 : /splurge|expensive|high|luxury/i.test(sub) ? 3 : undefined;
     const txt = name + ' ' + content + ' ' + sub;
     let c = { see: 'sight', do: 'act', eat: 'food', drink: 'night', buy: 'shop', sleep: 'stay', go: 'trans' }[type] || 'other';
-    if (type === 'see' && /muse|musée|gallery|galerie|science cent/i.test(txt + ' ' + sub)) c = 'museum';
+    if (type === 'see' && (/muse|musée|gallery|galerie|science cent|biodôme|planetar/i.test(name) || /museum|galler/i.test(sub))) c = 'museum';
     if ((type === 'see' || type === 'do') && /\b(park|parc|garden|jardin|lookout|belvédère|trail|beach|island|mount royal)\b/i.test(name)) c = 'out';
     if ((type === 'eat' || type === 'drink') && /caf[eé]|coffee|espresso|bakery|boulanger|pâtisser|patisser/i.test(name + ' ' + content.slice(0, 80))) c = 'cafe';
     res.push({
       id: 'wv:' + (f.wikidata || (pageTitle + ':' + name).toLowerCase().replace(/[^a-z0-9]+/g, '-')), name, nameLocal: wvClean(f.alt) || undefined,
-      lat, lon, cat: c, io: ioFromText(/outdoor|terrace|skat|park|garden|lookout|trail/i.test(txt) ? 'out' : /muse|gallery|theat|cinema|spa|mall|market|restaurant|bar|pub|caf/i.test(txt) ? 'in' : 'both'),
+      lat, lon, cat: c, io: wvIO(name, sub, type, c, content),
       address: wvClean(f.address) + (f.directions ? ' (' + wvClean(f.directions) + ')' : ''), hoursText: wvClean(f.hours) || undefined, price: wvClean(f.price), url: url || undefined,
       phone: wvClean(f.phone) || undefined, desc: content, wikidata: f.wikidata || undefined, wvType: type, wvSection: sub, tier,
       wiki: f.wikipedia ? 'https://en.wikipedia.org/wiki/' + encodeURIComponent(f.wikipedia.replace(/ /g, '_')) : undefined,
@@ -220,6 +220,14 @@ function wvParse(wikitext, pageTitle) {
     });
   }
   return res;
+}
+function wvIO(name, sub, type, c, content) {
+  const n = name + ' ' + sub;
+  if (/\b(park|parc|garden|jardin|lookout|belvédère|square|place|port|plaza|trail|beach|lac|lake|mount|mont|island|île|cross|croix|monument|stadium|stade|rink|patinoire|street|rue)\b/i.test(n)) return 'out';
+  if (/muse|musée|gallery|galerie|cathedral|basilica|church|chapel|chapelle|église|oratory|theat|théâtre|cinema|cinéma|library|biblioth|centre|center|market|marché|mall|spa|bain|forum|hall|salle/i.test(n)) return 'in';
+  if (['eat', 'drink', 'buy', 'sleep'].includes(type) || ['museum', 'food', 'cafe', 'night', 'shop', 'stay'].includes(c)) return 'in';
+  if (/outdoor|outside|open-air|skating|hike|walk/i.test(content)) return 'out';
+  return 'both';
 }
 async function wvNearby(c, radius) {
   const q = new URLSearchParams({ action: 'query', list: 'geosearch', gscoord: c.lat + '|' + c.lon, gsradius: Math.min(10000, Math.max(3000, radius + 2500)), gslimit: 8, format: 'json', origin: '*' });

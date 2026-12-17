@@ -14,6 +14,7 @@ It's an installable web app (PWA) for iPhone and PC. Everything you save stays o
 On PC, open the link in Chrome or Edge. To install it, use the install icon in the address bar.
 
 ## What it does (phase 1)
+- **Collections:** 🌟 First visit (best-known sights, ranked) and 🎉 Local fun (fun things nearby, smaller places favoured). **Sort** by Popular, Nearest or A–Z, and turn on **Popular only**. Popularity comes from OpenTripMap (1–3 stars, plus 🏛 Heritage) and reflects how well known a place is, not visitor reviews. Most categories also have **specific filters** (e.g. Activities → Winter sports, Spas & saunas, Cinemas). **Ask Claude for ideas** copies a ready-made request for a list (first visit, local favourites, rainy days, food, evenings, free) and opens Claude.
 - **Explore:** things to do around you, the map centre or a searched place. Categories: Things to do, Sights, Museums, Outdoors, Activities, Food, Cafés, Nightlife, Shopping, Landmarks (Wikipedia) and Claude ideas. Filter by Indoor/Outdoor/Both, set the distance, and switch between List and Map.
 - **Search** places or addresses (Photon / OpenStreetMap).
 - **Place details:** address, opening hours, website and description when available, plus Indoor/Outdoor, category, a **Visited** tick and **notes**.
@@ -40,13 +41,17 @@ JSON (or CSV with the same column names). Each place needs `name`, `lat` and `lo
       "description": "Best view over downtown; 20–30 min walk up.",
       "hours": "Mo-Su 06:00-24:00",
       "price": "Free",
-      "links": "https://example.org"
+      "links": "https://example.org",
+      "rating": 3,
+      "tags": "first visit"
     }
   ]
 }
 ```
 - `category`: Stay, Food & drink, Café, Sight, Museum, Outdoors, Activity, Nightlife, Shopping, Transport or Other (close wording is matched).
 - `io`: `indoor`, `outdoor` or `both`.
+- `rating`: 1–3 (3 = must-see). Used by the Popular sort and the First visit collection.
+- `tags`: e.g. `first visit`, `local`, `rainy day`, `food`, `evening`, `free`.
 - `hours`: OpenStreetMap `opening_hours` format, e.g. `Mo-Fr 09:00-17:00; Sa 10:00-16:00`, used for the "Open now" badge.
 
 Imported ideas appear in **Explore** near where they are (marked "Claude file"), even offline. You can also add them all to a list in one tap.

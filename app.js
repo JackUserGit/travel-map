@@ -2,7 +2,7 @@
    Single-file app, no build step. Data stays on this device (IndexedDB + localStorage). */
 'use strict';
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -239,7 +239,9 @@ async function otmRadius(c, radius, kinds, rate) {
   return getJSON(OTM + 'radius?' + q);
 }
 async function otmDetails(xid) { return getJSON(OTM + 'xid/' + encodeURIComponent(xid) + '?apikey=' + encodeURIComponent(S.apiKey)); }
-async function wikiNearby(c, radius) {
+async function withRetry(fn) { try { return await fn(); } catch (e) { if (e.status === 429 || e.status === 503) { await sleep(1500); return fn(); } throw e; } }
+async function wikiNearby(c, radius) { return withRetry(() => wikiNearby1(c, radius)); }
+async function wikiNearby1(c, radius) {
   const q = new URLSearchParams({
     action: 'query', generator: 'geosearch', ggscoord: c.lat + '|' + c.lon, ggsradius: Math.min(10000, radius), ggslimit: 40,
     prop: 'coordinates|description|extracts|info|pageimages', exintro: 1, explaintext: 1, exsentences: 3, exlimit: 'max',
@@ -251,6 +253,15 @@ async function photon(q, near) {
   const p = new URLSearchParams({ q, limit: 8, lang: 'en' });
   if (near) { p.set('lat', near.lat); p.set('lon', near.lon); }
   return getJSON('https://photon.komoot.io/api/?' + p);
+}
+async function otmSuggest(q, near) {
+  const p = new URLSearchParams({ name: q, radius: 50000, lon: near.lon, lat: near.lat, limit: 10, format: 'json', apikey: S.apiKey });
+  return getJSON(OTM + 'autosuggest?' + p);
+}
+async function nominatim(q, near) {
+  const p = new URLSearchParams({ q, format: 'jsonv2', limit: 8, addressdetails: 1, namedetails: 1, extratags: 1, 'accept-language': 'en' });
+  if (near) p.set('viewbox', [near.lon - 0.5, near.lat + 0.5, near.lon + 0.5, near.lat - 0.5].join(','));
+  return getJSON('https://nominatim.openstreetmap.org/search?' + p);
 }
 async function osmTags(osm) { // "node/123"
   const m = String(osm || '').match(/^(node|way|relation)\/(\d+)$/); if (!m) return null;
@@ -351,7 +362,7 @@ function initMap() {
       if (ST.tab === 'explore' && ST.exView === 'map') $('#exarea').hidden = false;
     });
     MAP.map.on('error', e => { if (!navigator.onLine) mapMsg('Offline: showing the map areas you have viewed before.'); });
-  } catch (e) { mapMsg('Map could not start: ' + e.message); }
+  } catch (e) { mapMsg('The map cannot be drawn in this browser. Lists, Explore and export still work.'); }
 }
 function setMapStyle() {
   const want = effectiveTheme() === 'dark' ? STYLE_DARK : STYLE_LIGHT;
@@ -471,7 +482,7 @@ function renderExResults() {
   let arr = ST.exResults;
   if (ST.exIO) arr = arr.filter(p => p.io === ST.exIO || p.io === 'both' || !p.io);
   $('#exlist').innerHTML = arr.map(p => rowHTML(p, { save: true, src: true, noOpen: !p.hours })).join('') ||
-    (ST.exBusy ? '' : '<div class="empty">No results here. Try a bigger distance, another category, or search for a place.</div>');
+    (ST.exBusy || ST.exNote ? '' : '<div class="empty">No results here. Try a bigger distance, another category, or search for a place.</div>');
   renderMapPins();
 }
 let exSeq = 0;
@@ -530,7 +541,7 @@ async function runExplore() {
   }
   if (ST.exCat === 'todo' || ST.exCat === 'sights') res.sort((a, b) => (+String(b.rate || '0').replace('h', '') - +String(a.rate || '0').replace('h', '')) || a._d - b._d);
   else res.sort((a, b) => a._d - b._d);
-  ST.exResults = res; ST.exBusy = false;
+  ST.exResults = res; ST.exBusy = false; ST.exNote = notes.length > 0;
   st.className = 'status' + (notes.length && !res.length ? ' err' : '');
   st.textContent = (res.length ? `${res.length} found within ${radLabel(radius)}. ` : '') + notes.join(' ');
   renderExploreControls(); renderExResults();
@@ -552,18 +563,30 @@ function onSearchInput() {
   if (q.length < 3) { $('#exsugg').hidden = true; return; }
   sugTimer = setTimeout(() => doSuggest(q), 350);
 }
-async function doSuggest(q) {
+async function doSuggest(q, submitted) {
   const seq = ++sugSeq, box = $('#exsugg');
   if (!navigator.onLine) { box.innerHTML = '<div class="empty">Search needs a connection. Offline, use the Map tab to search your saved places.</div>'; box.hidden = false; return; }
   try {
-    const j = await photon(q, ST.me || mapCenter());
+    const near = ST.me || mapCenter();
+    let list = null, lastErr = null;
+    try { const j = await photon(q, near); list = (j.features || []).map(f => photonPlace(f)).filter(Boolean); }
+    catch (e) { lastErr = e; }
+    if ((!list || !list.length) && S.apiKey) {
+      try { const j = await otmSuggest(q, near); const l2 = (Array.isArray(j) ? j : []).filter(o => o.name && o.point).map(o => { const cc = catFromKinds(o.kinds); return { id: 'otm:' + o.xid, xid: o.xid, name: o.name, lat: o.point.lat, lon: o.point.lon, kinds: o.kinds, cat: cc, io: ioFromKinds(cc, o.kinds), osm: o.osm, src: 'OpenTripMap', isPoi: true, kindLabel: cat(cc).label }; }); if (l2.length) list = l2; }
+      catch (e) { lastErr = lastErr || e; }
+    }
+    if ((!list || !list.length) && submitted) {
+      try { const j = await nominatim(q, near); const l3 = (Array.isArray(j) ? j : []).map(nominatimPlace).filter(Boolean); if (l3.length) list = l3; }
+      catch (e) { lastErr = lastErr || e; }
+    }
     if (seq !== sugSeq) return;
-    ST.sugg = (j.features || []).map(f => photonPlace(f)).filter(Boolean);
+    if (!list && lastErr) throw lastErr;
+    ST.sugg = list || [];
     box.innerHTML = ST.sugg.map((p, i) => `<button class="row" data-sug="${i}"><div class="ic ${p.isPoi ? cat(p.cat).cls : 'c-addr'}">${p.isPoi ? cat(p.cat).icon : '📍'}</div>
       <div class="tx"><div class="nm">${esc(p.name)}</div><div class="s2">${esc(p.address || p.kindLabel || '')}</div></div><div class="dist">${relTo(p).txt}</div></button>`).join('') ||
       '<div class="empty">No matches.</div>';
     box.hidden = false;
-  } catch (e) { if (seq === sugSeq) { box.innerHTML = `<div class="empty">Search did not respond (${esc(e.message)}).</div>`; box.hidden = false; } }
+  } catch (e) { if (seq === sugSeq) { box.innerHTML = `<div class="empty">The search service isn't answering right now (${esc(e.message)}). Press Search on the keyboard to try another service, or try again in a moment.</div>`; box.hidden = false; } }
 }
 function photonPlace(f) {
   const pr = f.properties || {}, co = f.geometry && f.geometry.coordinates; if (!co) return null;
@@ -574,6 +597,16 @@ function photonPlace(f) {
   return { id: 'osm:' + (pr.osm_type || 'X') + (pr.osm_id || uid()), name, lat: co[1], lon: co[0], address, cat: c, io: cat(c).io, isPoi,
     osm: pr.osm_type && pr.osm_id ? ({ N: 'node', W: 'way', R: 'relation' }[pr.osm_type] + '/' + pr.osm_id) : null,
     kindLabel: (pr.osm_value || pr.type || '').replace(/_/g, ' '), src: 'OpenStreetMap', extent: pr.extent };
+}
+function nominatimPlace(r) {
+  if (!r || r.lat == null) return null;
+  const a = r.address || {}, nm = (r.namedetails && (r.namedetails['name:en'] || r.namedetails.name)) || r.name || (r.display_name || '').split(',')[0];
+  const isPoi = !['place', 'highway', 'boundary', 'landuse'].includes(r.category) && !!r.name;
+  const c = isPoi ? catFromOsm(r.category, r.type) : 'other';
+  const bb = r.boundingbox ? [+r.boundingbox[2], +r.boundingbox[1], +r.boundingbox[3], +r.boundingbox[0]] : null;
+  return { id: 'osm:' + (r.osm_type || 'x')[0].toUpperCase() + r.osm_id, name: nm, nameLocal: r.namedetails && r.namedetails.name !== nm ? r.namedetails.name : undefined,
+    lat: +r.lat, lon: +r.lon, address: addrOf(a), cat: c, io: cat(c).io, isPoi, osm: r.osm_type + '/' + r.osm_id,
+    hours: r.extratags && r.extratags.opening_hours, url: r.extratags && r.extratags.website, kindLabel: (r.type || '').replace(/_/g, ' '), src: 'OpenStreetMap', extent: isPoi ? null : bb };
 }
 function pickSuggestion(p) {
   $('#exsugg').hidden = true; $('#exq').blur();
@@ -1031,7 +1064,7 @@ function wire() {
   $('#mapcats').addEventListener('click', e => { const b = e.target.closest('[data-mf]'); if (b) { ST.mapFilter = b.dataset.mf; renderNear(); fitTo(filteredSaved()); } });
   $('#maplist').addEventListener('click', e => { const b = e.target.closest('[data-sort]'); if (b) { ST.sort = b.dataset.sort; renderNear(); } });
   // explore
-  $('#exform').addEventListener('submit', e => { e.preventDefault(); const q = $('#exq').value.trim(); if (q.length >= 2) doSuggest(q); });
+  $('#exform').addEventListener('submit', e => { e.preventDefault(); clearTimeout(sugTimer); const q = $('#exq').value.trim(); if (q.length >= 2) doSuggest(q, true); });
   $('#exq').addEventListener('input', onSearchInput);
   $('#exsugg').addEventListener('click', e => { const b = e.target.closest('[data-sug]'); if (b) pickSuggestion(ST.sugg[+b.dataset.sug]); });
   $('#excats').addEventListener('click', e => { const b = e.target.closest('[data-exc]'); if (b) { ST.exCat = b.dataset.exc; runExplore(); } });

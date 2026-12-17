@@ -67,6 +67,12 @@ body.big .seg button{padding:9px 14px}
 .ctl{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
 select{background:var(--chip);border:0;border-radius:10px;height:calc(var(--bh) - 8px);padding:0 10px;font-size:.85em}
 .srcs{font-size:.74em;color:var(--mut)}
+.chip.sm{height:calc(var(--bh) - 14px);font-size:.78em;padding:0 10px}
+.hintline{margin:-2px 0 8px}
+.badge.pop{background:#fff3d6;color:#9a6400;letter-spacing:1px}
+.t-dark .badge.pop{background:#4a3f22;color:#ffd27a}
+.badge.pop i{font-style:normal;opacity:.28}
+.askc{display:block;width:100%;text-align:left;margin:8px 0 2px;padding:10px 12px;border:1px dashed var(--ac);border-radius:12px;color:var(--ac);font-weight:700;font-size:.85em;background:transparent}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:var(--bh);padding:0 16px;border-radius:14px;font-weight:700;font-size:.92em;background:var(--chip);color:var(--tx);white-space:nowrap}
 .btn.pri{background:var(--ac);color:var(--on)}
 .btn.sec{background:var(--ac2);color:#fff}

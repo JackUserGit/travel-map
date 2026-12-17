@@ -2,7 +2,7 @@
    Single-file app, no build step. Data stays on this device (IndexedDB + localStorage). */
 'use strict';
 
-const VERSION = '1.0.2';
+const VERSION = '1.1.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -93,18 +93,44 @@ function ioFromText(t) {
 }
 
 const EXCATS = [
-  { id: 'todo',    label: '✨ Things to do', kinds: 'interesting_places,amusements,sport', rate: '2', cats: null },
-  { id: 'sights',  label: '⛪ Sights',       kinds: 'architecture,historic,religion,cultural,urban_environment', rate: '2', cats: ['sight'] },
-  { id: 'museums', label: '🖼 Museums',      kinds: 'museums', rate: '1', cats: ['museum'] },
-  { id: 'out',     label: '🌲 Outdoors',     kinds: 'natural,view_points,gardens_and_parks', rate: '1', cats: ['out'] },
-  { id: 'act',     label: '🎟 Activities',   kinds: 'amusements,sport,theatres_and_entertainments', rate: '1', cats: ['act'] },
-  { id: 'food',    label: '🍽 Food',         kinds: 'restaurants,fast_food', rate: '1', cats: ['food'] },
-  { id: 'cafe',    label: '☕ Cafés',        kinds: 'cafes', rate: '1', cats: ['cafe'] },
-  { id: 'night',   label: '🌙 Nightlife',    kinds: 'bars,pubs', rate: '1', cats: ['night'] },
-  { id: 'shop',    label: '🛍 Shopping',     kinds: 'shops', rate: '1', cats: ['shop'] },
-  { id: 'wiki',    label: '📖 Landmarks',    wiki: true, cats: [] },
-  { id: 'ideas',   label: '📄 Claude ideas', ideasOnly: true, cats: null },
+  { id: 'first',   label: '🌟 First visit',  kinds: 'museums,historic_districts,view_points,religion,gardens_and_parks,amusements,squares,monuments_and_memorials,towers,bridges,fortifications,castles,theatres_and_entertainments', rate: '3', cats: null, minRadius: 5000, sort: 'pop', first: true,
+    hint: 'The best-known sights and experiences: a good first list for a city you have never been to.' },
+  { id: 'local',   label: '🎉 Local fun',    kinds: 'amusements,theatres_and_entertainments,sport,winter_sports,baths_and_saunas,marketplaces,view_points,gardens_and_parks,cinemas', rate: '1', cats: ['act', 'out', 'shop'], sort: 'near', local: true,
+    hint: 'Fun things nearby, including smaller places off the main tourist trail. Nearest first.' },
+  { id: 'todo',    label: '✨ Things to do', kinds: 'interesting_places,amusements,sport', rate: '2', cats: null, sort: 'pop' },
+  { id: 'sights',  label: '⛪ Sights',       kinds: 'architecture,historic,religion,cultural,urban_environment', rate: '2', cats: ['sight'], sort: 'pop',
+    subs: [['Historic districts', 'historic_districts'], ['Churches', 'churches,cathedrals'], ['Monuments', 'monuments_and_memorials'], ['Squares', 'squares'], ['Architecture', 'architecture'], ['Towers & bridges', 'towers,bridges']] },
+  { id: 'museums', label: '🖼 Museums',      kinds: 'museums', rate: '1', cats: ['museum'], sort: 'pop',
+    subs: [['Art galleries', 'art_galleries'], ['History', 'history_museums'], ['Science', 'science_museums'], ['Zoos & aquariums', 'zoos,aquariums']] },
+  { id: 'out',     label: '🌲 Outdoors',     kinds: 'natural,view_points,gardens_and_parks', rate: '1', cats: ['out'], sort: 'pop',
+    subs: [['Viewpoints', 'view_points'], ['Parks & gardens', 'gardens_and_parks'], ['Nature', 'natural'], ['Beaches', 'beaches']] },
+  { id: 'act',     label: '🎟 Activities',   kinds: 'amusements,sport,theatres_and_entertainments', rate: '1', cats: ['act'], sort: 'pop',
+    subs: [['Winter sports', 'winter_sports'], ['Spas & saunas', 'baths_and_saunas'], ['Theatres & shows', 'theatres_and_entertainments'], ['Cinemas', 'cinemas'], ['Amusement parks', 'amusement_parks'], ['Climbing', 'climbing'], ['Pools', 'pools']] },
+  { id: 'food',    label: '🍽 Food',         kinds: 'restaurants,fast_food', rate: '1', cats: ['food'], sort: 'near',
+    subs: [['Restaurants', 'restaurants'], ['Quick bites', 'fast_food'], ['Markets', 'marketplaces']] },
+  { id: 'cafe',    label: '☕ Cafés',        kinds: 'cafes', rate: '1', cats: ['cafe'], sort: 'near' },
+  { id: 'night',   label: '🌙 Nightlife',    kinds: 'bars,pubs', rate: '1', cats: ['night'], sort: 'near',
+    subs: [['Bars', 'bars'], ['Pubs', 'pubs'], ['Beer gardens', 'biergartens']] },
+  { id: 'shop',    label: '🛍 Shopping',     kinds: 'shops', rate: '1', cats: ['shop'], sort: 'near',
+    subs: [['Markets', 'marketplaces'], ['Malls', 'malls']] },
+  { id: 'wiki',    label: '📖 Landmarks',    wiki: true, cats: [], sort: 'near' },
+  { id: 'ideas',   label: '📄 Claude ideas', ideasOnly: true, cats: null, sort: 'pop' },
 ];
+// OpenTripMap "rate": 1–3 = how well known; 5–7 = the same plus a heritage listing (1h–3h).
+const popOf = p => { if (p.pop != null) return +p.pop || 0; const r = +p.rate || 0; return r > 3 ? r - 4 : r; };
+const heritageOf = p => (+p.rate || 0) > 3;
+function firstVisitScore(p) {
+  const k = p.kinds || '';
+  let s = popOf(p) * 10 + (heritageOf(p) ? 2 : 0) + (p.wikidata ? 3 : 0);
+  if (/museums|historic_districts|view_points|gardens_and_parks|amusements|squares|theatres/.test(k)) s += 4;
+  if (/cathedrals|churches|castles|fortifications|towers/.test(k)) s += 2;
+  if (/other_buildings_and_structures|banks|skyscrapers|destroyed_objects|cemeteries/.test(k)) s -= 6;
+  return s;
+}
+function popBadge(p) {
+  const n = popOf(p); if (!n) return '';
+  return `<span class="badge pop" title="Popularity ${n} of 3">${'★'.repeat(n)}<i>${'★'.repeat(3 - n)}</i></span>` + (heritageOf(p) ? '<span class="badge">🏛 Heritage</span>' : '');
+}
 const RADII = [500, 1000, 2000, 5000, 10000];
 
 /* ---------------- settings ---------------- */
@@ -149,7 +175,7 @@ async function loadData() {
 
 /* ---------------- state ---------------- */
 const ST = {
-  tab: 'map', me: null, exCat: 'todo', exIO: '', exCenter: null, exResults: [], exView: 'list',
+  tab: 'map', me: null, exCat: 'first', exSub: '', exSort: 'pop', exTop: false, exIO: '', exCenter: null, exResults: [], exView: 'list',
   listId: null, sel: new Set(), mapFilter: 'all', savedQ: '', sort: 'near', detail: null,
 };
 
@@ -299,7 +325,7 @@ function maybeDrop(id) {
 function rowHTML(p, opts = {}) {
   const c = cat(p.cat), rel = relTo(p);
   const sub = c.label + (altName(p) ? ' · ' + esc(altName(p)) : '');
-  const badges = (opts.noOpen ? '' : openBadge(p)) + ioBadge(p.io) + (opts.src ? `<span class="badge src">${esc(p.src || '')}</span>` : '');
+  const badges = popBadge(p) + (opts.noOpen ? '' : openBadge(p)) + ioBadge(p.io) + (opts.src ? `<span class="badge src">${esc(p.src || '')}</span>` : '');
   let right = `<div class="dist">${rel.txt}<small>${rel.dir}</small></div>`;
   if (opts.save) {
     const s = saved(p.id) && listsOf(p.id).length;
@@ -468,6 +494,12 @@ function renderNear() {
 function renderExploreControls() {
   const cats = EXCATS.filter(c => c.id !== 'ideas' || D.ideas.length);
   $('#excats').innerHTML = cats.map(c => `<button class="chip ${ST.exCat === c.id ? 'on' : ''}" data-exc="${c.id}">${c.label}</button>`).join('');
+  const ec = EXCATS.find(x => x.id === ST.exCat) || EXCATS[0];
+  $('#exsubs').innerHTML = ec.subs ? `<button class="chip sm ${ST.exSub ? '' : 'on'}" data-sub="">All</button>` + ec.subs.map(([l, k]) => `<button class="chip sm ${ST.exSub === k ? 'on' : ''}" data-sub="${k}">${l}</button>`).join('') : '';
+  $('#exsubs').hidden = !ec.subs;
+  $('#exhint').textContent = ec.hint || ''; $('#exhint').hidden = !ec.hint;
+  $$('#exsort button').forEach(b => b.classList.toggle('on', b.dataset.sort === ST.exSort));
+  $('#extop').classList.toggle('on', ST.exTop);
   $$('#exio button').forEach(b => b.classList.toggle('on', b.dataset.io === ST.exIO));
   $('#exrad').innerHTML = RADII.map(r => `<option value="${r}" ${+S.radius === r ? 'selected' : ''}>Within ${radLabel(r)}</option>`).join('');
   const c = ST.exCenter;
@@ -479,22 +511,29 @@ function renderExplore() {
   renderExResults();
 }
 function renderExResults() {
-  let arr = ST.exResults;
+  let arr = ST.exResults.slice();
   if (ST.exIO) arr = arr.filter(p => p.io === ST.exIO || p.io === 'both' || !p.io);
+  if (ST.exTop) arr = arr.filter(p => popOf(p) >= 2 || (p.score || 0) >= 24);
+  if (ST.exSort === 'pop') arr.sort((a, b) => ((b.score ?? popOf(b) * 10) - (a.score ?? popOf(a) * 10)) || a._d - b._d);
+  else if (ST.exSort === 'az') arr.sort((a, b) => displayName(a).localeCompare(displayName(b)));
+  else arr.sort((a, b) => a._d - b._d);
   $('#exlist').innerHTML = arr.map(p => rowHTML(p, { save: true, src: true, noOpen: !p.hours })).join('') ||
-    (ST.exBusy || ST.exNote ? '' : '<div class="empty">No results here. Try a bigger distance, another category, or search for a place.</div>');
+    (ST.exBusy || ST.exNote ? '' : `<div class="empty">${ST.exTop && ST.exResults.length ? 'None of these are marked popular. Turn off <b>Popular only</b> to see all ' + ST.exResults.length + '.' : 'No results here. Try a bigger distance, another category, or search for a place.'}</div>`);
   renderMapPins();
 }
 let exSeq = 0;
 async function runExplore() {
-  const seq = ++exSeq, c = ST.exCenter, ec = EXCATS.find(x => x.id === ST.exCat) || EXCATS[0], radius = +S.radius;
+  const seq = ++exSeq, c = ST.exCenter, ec = EXCATS.find(x => x.id === ST.exCat) || EXCATS[0];
+  if (ec.minRadius && +S.radius < ec.minRadius) { S.radius = ec.minRadius; saveSettings(); }
+  const radius = +S.radius, kinds = ST.exSub || ec.kinds;
   ST.exBusy = true; renderExploreControls();
   const st = $('#exstatus'); st.className = 'status'; st.textContent = 'Searching…';
   $('#exlist').innerHTML = '';
   const out = [], notes = [];
   // Claude ideas near the area (work offline too)
   D.ideas.forEach(p => {
-    if (distM(c, p) <= radius && (!ec.cats || ec.cats.includes(p.cat) || ec.ideasOnly)) out.push(Object.assign({}, p, { _d: distM(c, p) }));
+    if (distM(c, p) <= radius && (!ec.cats || ec.cats.includes(p.cat) || ec.ideasOnly) && (!ec.first || popOf(p) >= 2 || /first|must/i.test(p.tags || '')) && (!ec.local || /local|gem|fun/i.test(p.tags || '') || ec.cats.includes(p.cat)))
+      out.push(Object.assign({}, p, { _d: distM(c, p), score: popOf(p) * 10 + 5 }));
   });
   if (!ec.ideasOnly) {
     if (!navigator.onLine) notes.push('You are offline: showing Claude ideas only.');
@@ -514,15 +553,24 @@ async function runExplore() {
     } else {
       try {
         let j;
-        try { j = await otmRadius(c, radius, ec.kinds, ec.rate); }
-        catch (e) { if (e.status === 400) j = await otmRadius(c, radius, 'interesting_places', ec.rate); else throw e; }
-        if (Array.isArray(j) && j.length < 6 && ec.rate === '2') { const j2 = await otmRadius(c, radius, ec.kinds, '1'); if (Array.isArray(j2)) j = j2; }
+        let usedKinds = kinds;
+        try { j = await otmRadius(c, radius, kinds, ec.rate); }
+        catch (e) { if (e.status === 400 && ST.exSub) { usedKinds = ec.kinds; notes.push('That type isn’t listed here, so showing all ' + ec.label.replace(/^\S+\s/, '') + '.'); j = await otmRadius(c, radius, ec.kinds, ec.rate); } else throw e; }
+        for (const lower of ['2', '1']) {
+          if (Array.isArray(j) && j.length < 8 && +ec.rate > +lower && !ST.exSub) { const j2 = await otmRadius(c, radius, usedKinds, lower); if (Array.isArray(j2) && j2.length > j.length) j = j2; }
+        }
         (Array.isArray(j) ? j : []).forEach(o => {
           if (!o.name || !o.point) return;
           const cc = catFromKinds(o.kinds);
           out.push({ id: 'otm:' + o.xid, xid: o.xid, name: o.name, lat: o.point.lat, lon: o.point.lon, kinds: o.kinds, cat: cc, io: ioFromKinds(cc, o.kinds),
             osm: o.osm, wikidata: o.wikidata, rate: o.rate, src: 'OpenTripMap', _d: o.dist != null ? o.dist : distM(c, { lat: o.point.lat, lon: o.point.lon }) });
+          const last = out[out.length - 1];
+          last.score = ec.first ? firstVisitScore(last) : popOf(last) * 10 + (heritageOf(last) ? 1 : 0) + (last.wikidata ? 2 : 0);
+          if (ec.local) last.score -= popOf(last) >= 3 ? 8 : 0; // favour smaller places for "local fun"
         });
+        if (ec.first && out.filter(p => p.src === 'OpenTripMap' && p.score >= 18).length >= 10) {
+          for (let i = out.length - 1; i >= 0; i--) if (out[i].src === 'OpenTripMap' && out[i].score < 18) out.splice(i, 1);
+        }
       } catch (e) {
         notes.push(e.status === 401 || e.status === 403 ? 'OpenTripMap did not accept the API key. Check it in Settings.' :
           e.name === 'AbortError' ? 'OpenTripMap took too long to answer. Try again.' : 'OpenTripMap did not respond (' + e.message + ').');
@@ -532,15 +580,13 @@ async function runExplore() {
   if (seq !== exSeq) return;
   // de-duplicate by name+proximity, prefer saved copies
   const seen = []; const res = [];
-  out.sort((a, b) => (b.rate ? String(b.rate).length : 0) - (a.rate ? String(a.rate).length : 0) || a._d - b._d);
+  out.sort((a, b) => (popOf(b) - popOf(a)) || a._d - b._d);
   for (const p of out) {
     const key = (p.name || '').toLowerCase();
     if (seen.some(s => s.key === key && distM(s, p) < 80)) continue;
     seen.push({ key, lat: p.lat, lon: p.lon });
     res.push(saved(p.id) ? Object.assign({}, p, saved(p.id)) : p);
   }
-  if (ST.exCat === 'todo' || ST.exCat === 'sights') res.sort((a, b) => (+String(b.rate || '0').replace('h', '') - +String(a.rate || '0').replace('h', '')) || a._d - b._d);
-  else res.sort((a, b) => a._d - b._d);
   ST.exResults = res; ST.exBusy = false; ST.exNote = notes.length > 0;
   st.className = 'status' + (notes.length && !res.length ? ' err' : '');
   st.textContent = (res.length ? `${res.length} found within ${radLabel(radius)}. ` : '') + notes.join(' ');
@@ -676,7 +722,7 @@ function renderDetail() {
       <button class="rbtn" data-d="showmap" aria-label="Show on map">🗺</button></div></div>
     <div class="d-body">
       <h1>${esc(displayName(p))}</h1>${altName(p) ? `<div class="alt">${esc(altName(p))}</div>` : '<div style="height:8px"></div>'}
-      <div class="bdl"><span class="badge">${c.icon} ${c.label}</span>${ioBadge(p.io)}${openBadge(p)}${rel.txt ? `<span class="badge">${rel.txt} ${rel.dir}</span>` : ''}</div>
+      <div class="bdl"><span class="badge">${c.icon} ${c.label}</span>${popBadge(p)}${ioBadge(p.io)}${openBadge(p)}${rel.txt ? `<span class="badge">${rel.txt} ${rel.dir}</span>` : ''}</div>
       <div class="acts">
         <button class="btn pri" data-d="dir" id="dirbtn"><i>➤</i>Directions<small>in ${DIRAPPS[S.dirApp]}</small></button>
         <button class="btn ${ls.length ? '' : 'sec'}" data-d="save"><i>${ls.length ? '★' : '＋'}</i>${ls.length ? (ls.length > 1 ? 'In ' + ls.length + ' lists' : 'Saved') : 'Save'}<small>${ls.length ? esc(ls[0].name) : 'to a list'}</small></button>
@@ -982,6 +1028,39 @@ function restore(text) {
   });
 }
 
+/* ---------------- Ask Claude for ideas ---------------- */
+const ASK = [
+  ['first', '🌟 First visit', 'the must-see sights and experiences for someone visiting for the first time'],
+  ['local', '🎉 Local favourites', 'fun things locals actually do, hidden gems and places off the main tourist trail'],
+  ['indoor', '🏠 Rainy or cold days', 'good indoor things to do when the weather is bad (it may be very cold)'],
+  ['food', '🍽 Food to try', 'local food and drink to try, with specific places (markets, cafés, restaurants, bakeries)'],
+  ['evening', '🌙 Evenings', 'things to do in the evening: shows, bars, night views, events'],
+  ['free', '💸 Free or cheap', 'free or low-cost things to do'],
+];
+function askClaudeSheet() {
+  const c = ST.exCenter || mapCenter();
+  const chosen = new Set(['first']);
+  const draw = () => openSheet(`<h2>Ask Claude for ideas</h2><div class="note" style="margin-top:0">Claude makes a list for <b>${esc(c.label || 'this area')}</b> as a file. Import it in Settings → Import ideas file from Claude, and the places show up here in Explore, even offline.</div>
+    ${ASK.map(([k, l]) => `<button class="opt" data-ask="${k}"><span>${l}</span><span class="ck ${chosen.has(k) ? 'y' : ''}">${chosen.has(k) ? '✓' : ''}</span></button>`).join('')}
+    <button class="btn pri go" data-go="1">Copy request and open Claude</button>
+    <div class="note">The request is copied, so if Claude opens without it, just paste it into a new chat.</div>
+    <button class="btn go" data-close="1">Cancel</button>`, async ev => {
+    const a = ev.target.closest('[data-ask]'); if (a) { chosen.has(a.dataset.ask) ? chosen.delete(a.dataset.ask) : chosen.add(a.dataset.ask); draw(); return; }
+    if (ev.target.closest('[data-close]')) { closeSheet(); return; }
+    if (ev.target.closest('[data-go]')) {
+      const wants = ASK.filter(([k]) => chosen.has(k)).map(([, , d]) => d);
+      const area = (c.label && !/map centre|your location|this map area/.test(c.label) ? c.label + ' ' : '') + `(around ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}, within about ${radLabel(+S.radius)})`;
+      const prompt = `Please make me a Travel Map ideas file for ${area}. I want: ${wants.join('; ') || 'the best things to do'}.\n\n` +
+        `Give 15–30 specific places as a downloadable JSON file in this format:\n{"list": "<short list name>", "places": [{"name": "", "name_fr": "<local-language name if different>", "category": "Stay|Food & drink|Café|Sight|Museum|Outdoors|Activity|Nightlife|Shopping|Transport|Other", "io": "indoor|outdoor|both", "lat": 0, "lon": 0, "address": "", "description": "<1–2 sentences: why go, tips>", "hours": "<OpenStreetMap opening_hours format if known>", "price": "", "links": "<official website>", "rating": <1-3, 3 = must-see>, "tags": "<first visit / local / rainy day / food / evening / free>"}]}\n` +
+        `Check coordinates and that each place is still open. Today is ${new Date().toDateString()}.`;
+      try { await navigator.clipboard.writeText(prompt); toast('Request copied'); } catch (e) { toast('Could not copy automatically'); }
+      closeSheet();
+      window.open('https://claude.ai/new?q=' + encodeURIComponent(prompt), '_blank');
+    }
+  });
+  draw();
+}
+
 /* ---------------- Claude ideas import ---------------- */
 function parseCSV(text) {
   const rows = []; let row = [], f = '', q = false;
@@ -1007,6 +1086,7 @@ function ideaFrom(o, i, src) {
     nameLocal: String(g('name_fr', 'name_local', 'namelocal', 'local_name', 'french_name')).trim() || undefined,
     lat, lon, cat: c, io: g('io', 'indoor_outdoor', 'indoor', 'setting') ? ioFromText(g('io', 'indoor_outdoor', 'indoor', 'setting')) : cat(c).io,
     address: String(g('address')).trim(), desc: String(g('description', 'desc', 'notes', 'why')).trim(), hours: String(g('hours', 'opening_hours')).trim(),
+    pop: Math.max(0, Math.min(3, Math.round(+g('rating', 'priority', 'popularity', 'stars') || 0))) || undefined, tags: [].concat(g('tags', 'best_for', 'type_of_trip') || []).join(', ') || undefined,
     price: String(g('price', 'price_note', 'cost')).trim(), url: links || undefined, src: 'Claude file' + (src ? ' · ' + src : ''), enriched: true };
 }
 function importIdeas(text, fname) {
@@ -1066,7 +1146,11 @@ function wire() {
   $('#exform').addEventListener('submit', e => { e.preventDefault(); clearTimeout(sugTimer); const q = $('#exq').value.trim(); if (q.length >= 2) doSuggest(q, true); });
   $('#exq').addEventListener('input', onSearchInput);
   $('#exsugg').addEventListener('click', e => { const b = e.target.closest('[data-sug]'); if (b) pickSuggestion(ST.sugg[+b.dataset.sug]); });
-  $('#excats').addEventListener('click', e => { const b = e.target.closest('[data-exc]'); if (b) { ST.exCat = b.dataset.exc; runExplore(); } });
+  $('#excats').addEventListener('click', e => { const b = e.target.closest('[data-exc]'); if (!b) return; ST.exCat = b.dataset.exc; ST.exSub = ''; const ec = EXCATS.find(x => x.id === ST.exCat); if (ec && ec.sort) ST.exSort = ec.sort; runExplore(); });
+  $('#exsubs').addEventListener('click', e => { const b = e.target.closest('[data-sub]'); if (b) { ST.exSub = b.dataset.sub; runExplore(); } });
+  $('#exsort').addEventListener('click', e => { const b = e.target.closest('[data-sort]'); if (b) { ST.exSort = b.dataset.sort; renderExploreControls(); renderExResults(); } });
+  $('#extop').addEventListener('click', () => { ST.exTop = !ST.exTop; renderExploreControls(); renderExResults(); });
+  $('#askclaude').addEventListener('click', askClaudeSheet);
   $('#exio').addEventListener('click', e => { const b = e.target.closest('[data-io]'); if (b) { ST.exIO = b.dataset.io; renderExploreControls(); renderExResults(); } });
   $('#exrad').addEventListener('change', e => { S.radius = +e.target.value; saveSettings(); runExplore(); });
   $('#exwhere').addEventListener('click', e => {

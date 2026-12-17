@@ -2,7 +2,7 @@
    Single-file app, no build step. Data stays on this device (IndexedDB + localStorage). */
 'use strict';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -92,29 +92,44 @@ function ioFromText(t) {
   return 'both';
 }
 
+/* Explore categories. Each one says what to ask every source for:
+   wv  = Wikivoyage listing types (see/do/eat/drink/buy/sleep) — free, written by travellers
+   geo = Geoapify categories (OpenStreetMap data, free key)
+   otm = OpenTripMap kinds (optional key)
+   Subs narrow a category; `re` filters Wikivoyage listings by their text. */
 const EXCATS = [
-  { id: 'first',   label: '🌟 First visit',  kinds: 'museums,historic_districts,view_points,religion,gardens_and_parks,amusements,squares,monuments_and_memorials,towers,bridges,fortifications,castles,theatres_and_entertainments', rate: '3', cats: null, minRadius: 5000, sort: 'pop', first: true,
-    hint: 'The best-known sights and experiences: a good first list for a city you have never been to.' },
-  { id: 'local',   label: '🎉 Local fun',    kinds: 'amusements,theatres_and_entertainments,sport,winter_sports,baths_and_saunas,marketplaces,view_points,gardens_and_parks,cinemas', rate: '1', cats: ['act', 'out', 'shop'], sort: 'near', local: true,
-    hint: 'Fun things nearby, including smaller places off the main tourist trail. Nearest first.' },
-  { id: 'todo',    label: '✨ Things to do', kinds: 'interesting_places,amusements,sport', rate: '2', cats: null, sort: 'pop' },
-  { id: 'sights',  label: '⛪ Sights',       kinds: 'architecture,historic,religion,cultural,urban_environment', rate: '2', cats: ['sight'], sort: 'pop',
-    subs: [['Historic districts', 'historic_districts'], ['Churches', 'churches,cathedrals'], ['Monuments', 'monuments_and_memorials'], ['Squares', 'squares'], ['Architecture', 'architecture'], ['Towers & bridges', 'towers,bridges']] },
-  { id: 'museums', label: '🖼 Museums',      kinds: 'museums', rate: '1', cats: ['museum'], sort: 'pop',
-    subs: [['Art galleries', 'art_galleries'], ['History', 'history_museums'], ['Science', 'science_museums'], ['Zoos & aquariums', 'zoos,aquariums']] },
-  { id: 'out',     label: '🌲 Outdoors',     kinds: 'natural,view_points,gardens_and_parks', rate: '1', cats: ['out'], sort: 'pop',
-    subs: [['Viewpoints', 'view_points'], ['Parks & gardens', 'gardens_and_parks'], ['Nature', 'natural'], ['Beaches', 'beaches']] },
-  { id: 'act',     label: '🎟 Activities',   kinds: 'amusements,sport,theatres_and_entertainments', rate: '1', cats: ['act'], sort: 'pop',
-    subs: [['Winter sports', 'winter_sports'], ['Spas & saunas', 'baths_and_saunas'], ['Theatres & shows', 'theatres_and_entertainments'], ['Cinemas', 'cinemas'], ['Amusement parks', 'amusement_parks'], ['Climbing', 'climbing'], ['Pools', 'pools']] },
-  { id: 'food',    label: '🍽 Food',         kinds: 'restaurants,fast_food', rate: '1', cats: ['food'], sort: 'near',
-    subs: [['Restaurants', 'restaurants'], ['Quick bites', 'fast_food'], ['Markets', 'marketplaces']] },
-  { id: 'cafe',    label: '☕ Cafés',        kinds: 'cafes', rate: '1', cats: ['cafe'], sort: 'near' },
-  { id: 'night',   label: '🌙 Nightlife',    kinds: 'bars,pubs', rate: '1', cats: ['night'], sort: 'near',
-    subs: [['Bars', 'bars'], ['Pubs', 'pubs'], ['Beer gardens', 'biergartens']] },
-  { id: 'shop',    label: '🛍 Shopping',     kinds: 'shops', rate: '1', cats: ['shop'], sort: 'near',
-    subs: [['Markets', 'marketplaces'], ['Malls', 'malls']] },
-  { id: 'wiki',    label: '📖 Landmarks',    wiki: true, cats: [], sort: 'near' },
-  { id: 'ideas',   label: '📄 Claude ideas', ideasOnly: true, cats: null, sort: 'pop' },
+  { id: 'first', label: '🌟 First visit', wv: ['see', 'do'], otm: 'museums,historic_districts,view_points,religion,gardens_and_parks,amusements,squares,monuments_and_memorials,towers,bridges,fortifications,castles,theatres_and_entertainments', rate: '3',
+    cats: null, minRadius: 5000, sort: 'pop', first: true, hint: 'The sights and experiences travellers recommend most: a good first list for a city you have never been to.' },
+  { id: 'local', label: '🎉 Local fun', wv: ['do', 'drink'], geo: 'entertainment,leisure.spa,leisure.park,commercial.marketplace', otm: 'amusements,theatres_and_entertainments,sport,winter_sports,baths_and_saunas,cinemas', rate: '1',
+    cats: ['act', 'out', 'shop', 'night'], sort: 'near', local: true, hint: 'Fun things nearby, including smaller places off the main tourist trail. Nearest first.' },
+  { id: 'events', label: '🎫 Events', events: true, cats: [], sort: 'date', hint: 'Concerts, sports, shows and more from Ticketmaster, by date.' },
+  { id: 'sights', label: '⛪ Sights', wv: ['see'], wvNot: /muse|musée|gallery|galerie/i, geo: 'tourism.sights,tourism.attraction', otm: 'architecture,historic,religion,cultural,urban_environment', rate: '2', cats: ['sight'], sort: 'pop',
+    subs: [{ l: 'Historic', otm: 'historic_districts,historic', geo: 'tourism.sights', re: /histor|old|vieux|heritage|fort/i }, { l: 'Churches', otm: 'churches,cathedrals', geo: 'tourism.sights.place_of_worship', re: /church|basilica|cathedral|chapel|église|oratory/i },
+      { l: 'Viewpoints', otm: 'view_points', geo: 'tourism.attraction.viewpoint', re: /view|lookout|belvédère|observ/i }, { l: 'Monuments', otm: 'monuments_and_memorials', geo: 'tourism.sights.memorial', re: /monument|memorial|statue/i }] },
+  { id: 'museums', label: '🖼 Museums', wv: ['see', 'do'], wvOnly: /muse|musée|gallery|galerie|science cent|biodôme|planetar/i, geo: 'entertainment.museum,entertainment.culture.gallery', otm: 'museums', rate: '1', cats: ['museum'], sort: 'pop',
+    subs: [{ l: 'Art galleries', otm: 'art_galleries', geo: 'entertainment.culture.gallery', re: /art|gallery|galerie|beaux-arts/i }, { l: 'History', otm: 'history_museums', geo: 'entertainment.museum', re: /histor|archae|archéo/i },
+      { l: 'Science', otm: 'science_museums', geo: 'entertainment.museum', re: /science|planetar|biodôme|technolog/i }, { l: 'Zoos & aquariums', otm: 'zoos,aquariums', geo: 'entertainment.zoo,entertainment.aquarium', re: /zoo|aquarium|biodôme/i }] },
+  { id: 'out', label: '🌲 Outdoors', wv: ['see', 'do'], wvOnly: /park|parc|garden|jardin|mount|mont-|lookout|belvédère|trail|skat|ski|island|île|beach|river|canal|outdoor/i, geo: 'leisure.park,natural', otm: 'natural,view_points,gardens_and_parks', rate: '1', cats: ['out'], sort: 'pop',
+    subs: [{ l: 'Parks & gardens', otm: 'gardens_and_parks', geo: 'leisure.park', re: /park|parc|garden|jardin/i }, { l: 'Viewpoints', otm: 'view_points', geo: 'tourism.attraction.viewpoint', re: /view|lookout|belvédère/i },
+      { l: 'Winter outdoors', otm: 'winter_sports', geo: 'leisure.park', re: /skat|ski|snow|toboggan|ice|winter|igloo|fête des neiges/i }, { l: 'Nature', otm: 'natural', geo: 'natural', re: /nature|forest|river|lake|island|trail/i }] },
+  { id: 'act', label: '🎟 Activities', wv: ['do'], geo: 'entertainment,leisure.spa', otm: 'amusements,sport,theatres_and_entertainments', rate: '1', cats: ['act'], sort: 'pop',
+    subs: [{ l: 'Winter sports', otm: 'winter_sports', geo: null, re: /skat|ski|snow|toboggan|ice|winter|curling|hockey/i }, { l: 'Spas & saunas', otm: 'baths_and_saunas', geo: 'leisure.spa', re: /spa|sauna|bath|nordic/i },
+      { l: 'Theatres & shows', otm: 'theatres_and_entertainments', geo: 'entertainment.culture.theatre', re: /theat|show|cirque|comedy|concert|opera|symphon/i }, { l: 'Cinemas', otm: 'cinemas', geo: 'entertainment.cinema', re: /cinema|cinéma|film|imax/i },
+      { l: 'Escape rooms', otm: null, geo: 'entertainment.escape_game', re: /escape/i }, { l: 'Bowling & arcades', otm: null, geo: 'entertainment.bowling_alley,entertainment.amusement_arcade', re: /bowl|arcade|game/i },
+      { l: 'Tours', otm: null, geo: null, re: /tour|walk|guide|cruise/i }, { l: 'Festivals', otm: null, geo: null, re: /festival|fest\b|fête|carnival|igloofest/i }] },
+  { id: 'food', label: '🍽 Food', wv: ['eat'], geo: 'catering.restaurant,catering.fast_food', cats: ['food'], sort: 'pop',
+    subs: [{ l: '$ Budget', tier: 1, geo: 'catering.fast_food,catering.restaurant' }, { l: '$$ Mid-range', tier: 2, geo: 'catering.restaurant' }, { l: '$$$ Splurge', tier: 3, geo: 'catering.restaurant' },
+      { l: 'Local food', geo: 'catering.restaurant.french,catering.restaurant.regional', re: /poutine|smoked meat|bagel|québ|quebec|sugar shack|cabane|tourtière|french|bistro|brasserie/i },
+      { l: 'Quick bites', geo: 'catering.fast_food', re: /deli|bagel|sandwich|snack|quick|counter/i }] },
+  { id: 'cafe', label: '☕ Cafés', wv: ['eat', 'drink'], wvOnly: /caf|coffee|espresso|bakery|boulanger|pâtisser|patisser|tea|brunch/i, geo: 'catering.cafe', cats: ['cafe'], sort: 'pop' },
+  { id: 'night', label: '🌙 Nightlife', wv: ['drink'], geo: 'catering.bar,catering.pub,catering.biergarten,catering.taproom', otm: 'bars,pubs', rate: '1', cats: ['night'], sort: 'pop',
+    subs: [{ l: 'Bars', geo: 'catering.bar', re: /bar|lounge|cocktail/i }, { l: 'Pubs & beer', geo: 'catering.pub,catering.taproom,catering.biergarten', re: /pub|beer|brew|bière|microbr/i }, { l: 'Live music', geo: null, re: /live|music|jazz|dj|club/i }] },
+  { id: 'shop', label: '🛍 Shopping', wv: ['buy'], geo: 'commercial.marketplace,commercial.shopping_mall', otm: 'shops', rate: '1', cats: ['shop'], sort: 'pop',
+    subs: [{ l: 'Markets', geo: 'commercial.marketplace', otm: 'marketplaces', re: /market|marché/i }, { l: 'Malls', geo: 'commercial.shopping_mall', otm: 'malls', re: /mall|centre|complex|underground|réso/i }, { l: 'Arts & crafts', geo: null, re: /art|craft|gallery|galerie|design|boutique/i }] },
+  { id: 'stay', label: '🛏 Stay', wv: ['sleep'], geo: 'accommodation.hotel,accommodation.hostel,accommodation.guest_house', cats: ['stay'], sort: 'pop',
+    subs: [{ l: '$ Budget', tier: 1 }, { l: '$$ Mid-range', tier: 2 }, { l: '$$$ Splurge', tier: 3 }] },
+  { id: 'wiki', label: '📖 Landmarks', wiki: true, cats: [], sort: 'near' },
+  { id: 'ideas', label: '📄 Claude ideas', ideasOnly: true, cats: null, sort: 'pop' },
 ];
 // OpenTripMap "rate": 1–3 = how well known; 5–7 = the same plus a heritage listing (1h–3h).
 const popOf = p => { if (p.pop != null) return +p.pop || 0; const r = +p.rate || 0; return r > 3 ? r - 4 : r; };
@@ -128,13 +143,179 @@ function firstVisitScore(p) {
   return s;
 }
 function popBadge(p) {
-  const n = popOf(p); if (!n) return '';
-  return `<span class="badge pop" title="Popularity ${n} of 3">${'★'.repeat(n)}<i>${'★'.repeat(3 - n)}</i></span>` + (heritageOf(p) ? '<span class="badge">🏛 Heritage</span>' : '');
+  let h = '';
+  if (p.wvPick) h += '<span class="badge wv" title="Recommended in the Wikivoyage travel guide">📘 Guide pick</span>';
+  const n = popOf(p);
+  if (n) h += `<span class="badge pop" title="Popularity ${n} of 3">${'★'.repeat(n)}<i>${'★'.repeat(3 - n)}</i></span>`;
+  if (heritageOf(p)) h += '<span class="badge">🏛 Heritage</span>';
+  if (p.tier) h += `<span class="badge">${'$'.repeat(p.tier)}</span>`;
+  if (p.event) h += `<span class="badge ev">📅 ${esc(fmtEventDate(p))}</span>`;
+  return h;
 }
+function fmtEventDate(p) {
+  if (!p.eventDate) return 'Date to be confirmed';
+  const d = new Date(p.eventDate + 'T' + (p.eventTime || '12:00:00'));
+  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + (p.eventTime ? ' · ' + p.eventTime.slice(0, 5) : '');
+}
+
+/* ---------- Wikivoyage: travel-guide listings ---------- */
+const WV = 'https://en.wikivoyage.org/w/api.php?';
+const wvMem = {};
+function wvClean(s) {
+  s = String(s || '');
+  s = s.replace(/\[\[(?:File|Image):[^\]]*\]\]/gi, '');
+  s = s.replace(/\{\{[^{}]*\}\}/g, '');
+  s = s.replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, '$1');
+  s = s.replace(/\[(https?:[^\s\]]+)\s+([^\]]+)\]/g, '$2').replace(/'''?/g, '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ');
+  return s.replace(/\s+/g, ' ').trim();
+}
+function wvSplit(body) { // split template params on top-level pipes
+  const out = []; let depth = 0, cur = '';
+  for (let i = 0; i < body.length; i++) {
+    const two = body.substr(i, 2);
+    if (two === '{{' || two === '[[') { depth++; cur += two; i++; continue; }
+    if ((two === '}}' || two === ']]') && depth > 0) { depth--; cur += two; i++; continue; }
+    if (body[i] === '|' && depth === 0) { out.push(cur); cur = ''; continue; }
+    cur += body[i];
+  }
+  out.push(cur); return out;
+}
+function wvParse(wikitext, pageTitle) {
+  const res = [], text = String(wikitext || '');
+  let section = '', sub = '';
+  const re = /(^|\n)(={2,4})\s*([^=\n]+?)\s*\2|\{\{\s*(see|do|eat|drink|buy|sleep|go|listing)\s*(?=\||\n|\}\})/gi;
+  let m;
+  while ((m = re.exec(text))) {
+    if (m[2]) { if (m[2].length === 2) { section = m[3].toLowerCase(); sub = ''; } else sub = m[3]; continue; }
+    // find the end of this template
+    let i = m.index + 2, depth = 1;
+    while (i < text.length && depth > 0) {
+      const two = text.substr(i, 2);
+      if (two === '{{') { depth++; i += 2; } else if (two === '}}') { depth--; i += 2; } else i++;
+    }
+    const inner = text.slice(m.index + 2, i - 2);
+    re.lastIndex = i;
+    const parts = wvSplit(inner); let type = parts.shift().trim().toLowerCase();
+    const f = {};
+    parts.forEach(p => { const k = p.indexOf('='); if (k > 0) f[p.slice(0, k).trim().toLowerCase()] = p.slice(k + 1).trim(); });
+    if (type === 'listing') type = (f.type || '').toLowerCase() || ({ see: 'see', do: 'do', eat: 'eat', drink: 'drink', buy: 'buy', sleep: 'sleep' }[section] || 'listing');
+    const lat = parseFloat(f.lat), lon = parseFloat(f.long || f.lon);
+    const name = wvClean(f.name);
+    if (!name || isNaN(lat) || isNaN(lon)) continue;
+    const content = wvClean(f.content || f.description);
+    let url = (f.url || '').replace(/\{\{[^}]*\}\}/g, '').trim();
+    const tier = /budget|cheap/i.test(sub) ? 1 : /mid/i.test(sub) ? 2 : /splurge|expensive|high|luxury/i.test(sub) ? 3 : undefined;
+    const txt = name + ' ' + content + ' ' + sub;
+    let c = { see: 'sight', do: 'act', eat: 'food', drink: 'night', buy: 'shop', sleep: 'stay', go: 'trans' }[type] || 'other';
+    if (type === 'see' && /muse|musée|gallery|galerie|science cent/i.test(txt + ' ' + sub)) c = 'museum';
+    if ((type === 'see' || type === 'do') && /\b(park|parc|garden|jardin|lookout|belvédère|trail|beach|island|mount royal)\b/i.test(name)) c = 'out';
+    if ((type === 'eat' || type === 'drink') && /caf[eé]|coffee|espresso|bakery|boulanger|pâtisser|patisser/i.test(name + ' ' + content.slice(0, 80))) c = 'cafe';
+    res.push({
+      id: 'wv:' + (f.wikidata || (pageTitle + ':' + name).toLowerCase().replace(/[^a-z0-9]+/g, '-')), name, nameLocal: wvClean(f.alt) || undefined,
+      lat, lon, cat: c, io: ioFromText(/outdoor|terrace|skat|park|garden|lookout|trail/i.test(txt) ? 'out' : /muse|gallery|theat|cinema|spa|mall|market|restaurant|bar|pub|caf/i.test(txt) ? 'in' : 'both'),
+      address: wvClean(f.address) + (f.directions ? ' (' + wvClean(f.directions) + ')' : ''), hoursText: wvClean(f.hours) || undefined, price: wvClean(f.price), url: url || undefined,
+      phone: wvClean(f.phone) || undefined, desc: content, wikidata: f.wikidata || undefined, wvType: type, wvSection: sub, tier,
+      wiki: f.wikipedia ? 'https://en.wikipedia.org/wiki/' + encodeURIComponent(f.wikipedia.replace(/ /g, '_')) : undefined,
+      src: 'Wikivoyage · ' + pageTitle.replace(/^.*\//, ''), wvPick: true, enriched: !!(content || f.hours), guide: 'https://en.wikivoyage.org/wiki/' + encodeURIComponent(pageTitle.replace(/ /g, '_')),
+    });
+  }
+  return res;
+}
+async function wvNearby(c, radius) {
+  const q = new URLSearchParams({ action: 'query', list: 'geosearch', gscoord: c.lat + '|' + c.lon, gsradius: Math.min(10000, Math.max(3000, radius + 2500)), gslimit: 8, format: 'json', origin: '*' });
+  const j = await withRetry(() => getJSON(WV + q));
+  return ((j.query && j.query.geosearch) || []);
+}
+async function wvPage(pageid, title) {
+  if (wvMem[pageid]) return wvMem[pageid];
+  const key = 'wv:' + pageid;
+  try { const c = idb.db && await idb.get(key); if (c && Date.now() - c.at < 14 * 864e5) return (wvMem[pageid] = c.items); } catch (e) {}
+  const q = new URLSearchParams({ action: 'parse', pageid, prop: 'wikitext', format: 'json', formatversion: 2, origin: '*' });
+  const j = await withRetry(() => getJSON(WV + q));
+  const items = wvParse(j.parse && j.parse.wikitext, (j.parse && j.parse.title) || title);
+  wvMem[pageid] = items;
+  try { if (idb.db) await idb.set(key, { at: Date.now(), items }); } catch (e) {}
+  return items;
+}
+async function wvListings(c, radius) {
+  let pages = [];
+  try { pages = await wvNearby(c, radius); }
+  catch (e) { // offline: use any guides already downloaded
+    return Object.values(wvMem).flat();
+  }
+  // nearest guides first; skip the big city overview if districts exist (it rarely has listings)
+  pages = pages.slice(0, 4);
+  const lists = await Promise.all(pages.map(p => wvPage(p.pageid, p.title).catch(() => [])));
+  return lists.flat();
+}
+
+/* ---------- Geoapify: OpenStreetMap places with good categories ---------- */
+async function geoPlaces(c, radius, categories) {
+  const q = new URLSearchParams({ categories, filter: `circle:${c.lon},${c.lat},${radius}`, bias: `proximity:${c.lon},${c.lat}`, limit: 80, lang: 'en', apiKey: S.geoKey });
+  return getJSON('https://api.geoapify.com/v2/places?' + q);
+}
+function geoToPlace(f, c) {
+  const p = f.properties || {}, raw = (p.datasource && p.datasource.raw) || {};
+  if (!p.name || p.lat == null) return null;
+  const cats = (p.categories || []).join(',');
+  let cc = 'other';
+  if (/catering\.cafe/.test(cats)) cc = 'cafe';
+  else if (/catering\.(bar|pub|biergarten|taproom)|adult\.nightclub/.test(cats)) cc = 'night';
+  else if (/catering/.test(cats)) cc = 'food';
+  else if (/entertainment\.museum|culture\.gallery/.test(cats)) cc = 'museum';
+  else if (/leisure\.park|natural|viewpoint/.test(cats)) cc = 'out';
+  else if (/entertainment|leisure\.spa|sport/.test(cats)) cc = 'act';
+  else if (/commercial/.test(cats)) cc = 'shop';
+  else if (/accommodation/.test(cats)) cc = 'stay';
+  else if (/tourism/.test(cats)) cc = 'sight';
+  const notable = (raw.wikidata ? 8 : 0) + (raw.wikipedia ? 4 : 0) + (p.website || raw.website ? 2 : 0) + (p.opening_hours || raw.opening_hours ? 1 : 0);
+  const cuisine = (raw.cuisine || (p.catering && p.catering.cuisine) || '').replace(/_/g, ' ').replace(/;/g, ', ');
+  return {
+    id: 'geo:' + (raw.osm_type ? raw.osm_type[0] + raw.osm_id : p.place_id), name: (raw['name:en'] || p.name), nameLocal: raw['name:en'] && raw['name:en'] !== p.name ? p.name : (raw['name:fr'] && raw['name:fr'] !== p.name ? raw['name:fr'] : undefined),
+    lat: p.lat, lon: p.lon, cat: cc, io: cat(cc).io, address: p.address_line2 || p.formatted, hours: p.opening_hours || raw.opening_hours || undefined,
+    url: p.website || raw.website || raw['contact:website'] || undefined, phone: (p.contact && p.contact.phone) || raw.phone || undefined,
+    desc: cuisine ? 'Cuisine: ' + cuisine : undefined, wikidata: raw.wikidata, osm: raw.osm_type && raw.osm_id ? ({ n: 'node', w: 'way', r: 'relation' }[raw.osm_type[0]] || raw.osm_type) + '/' + raw.osm_id : undefined,
+    src: 'OpenStreetMap', score: 8 + notable, enriched: true, _d: p.distance != null ? p.distance : distM(c, p),
+  };
+}
+
+/* ---------- Ticketmaster: events ---------- */
+async function tmEvents(c, radius, from, to) {
+  const q = new URLSearchParams({ apikey: S.tmKey, latlong: c.lat + ',' + c.lon, radius: Math.max(1, Math.round(radius / 1000)), unit: 'km', size: 100, sort: 'date,asc', locale: '*',
+    startDateTime: from.toISOString().slice(0, 19) + 'Z', endDateTime: to.toISOString().slice(0, 19) + 'Z' });
+  return getJSON('https://app.ticketmaster.com/discovery/v2/events.json?' + q);
+}
+function tmToPlace(e, c) {
+  const v = (e._embedded && e._embedded.venues && e._embedded.venues[0]) || {};
+  const lat = v.location && parseFloat(v.location.latitude), lon = v.location && parseFloat(v.location.longitude);
+  if (isNaN(lat) || isNaN(lon)) return null;
+  const cl = (e.classifications && e.classifications[0]) || {};
+  const genre = [cl.segment && cl.segment.name, cl.genre && cl.genre.name].filter(x => x && x !== 'Undefined').join(' · ');
+  const pr = e.priceRanges && e.priceRanges[0];
+  const img = (e.images || []).filter(i => i.ratio === '16_9').sort((a, b) => b.width - a.width)[0];
+  return {
+    id: 'tm:' + e.id, name: e.name, lat, lon, cat: 'act', io: 'in', event: true, eventDate: e.dates && e.dates.start && e.dates.start.localDate, eventTime: e.dates && e.dates.start && e.dates.start.localTime,
+    address: [v.name, v.address && v.address.line1, v.city && v.city.name].filter(Boolean).join(', '), url: e.url, img: img && img.url,
+    desc: [genre, v.name && 'at ' + v.name].filter(Boolean).join(' ') + (e.info ? '. ' + e.info : ''), price: pr ? `${pr.min ?? ''}${pr.max && pr.max !== pr.min ? '–' + pr.max : ''} ${pr.currency || ''}`.trim() : undefined,
+    src: 'Ticketmaster', enriched: true, _d: distM(c, { lat, lon }),
+  };
+}
+function eventRange() {
+  const now = new Date(), from = new Date(now.getTime() - 3600e3);
+  if (ST.evRange === 'custom' && S.evFrom && S.evTo) return [new Date(S.evFrom + 'T00:00:00'), new Date(S.evTo + 'T23:59:59')];
+  const days = { week: 7, month: 31, '3m': 92 }[ST.evRange] || 7;
+  return [from, new Date(now.getTime() + days * 864e5)];
+}
+
+/* ---------- Google Places (later) ----------
+   Placeholder: when a Google Places key is added in Settings, a provider here will add ratings and
+   review counts to Food, Cafés, Nightlife and Activities. Not active yet. */
+const GOOGLE_READY = false;
+
 const RADII = [500, 1000, 2000, 5000, 10000];
 
 /* ---------------- settings ---------------- */
-const DEFAULTS = { appearance: 'bright', matchPhone: true, big: false, units: 'km', dirApp: 'organic', mode: 'walk', showEn: true, apiKey: '', radius: 1000 };
+const DEFAULTS = { geoKey: '', tmKey: '', srcWv: true, srcGeo: true, srcOtm: true, evFrom: '', evTo: '', appearance: 'bright', matchPhone: true, big: false, units: 'km', dirApp: 'organic', mode: 'walk', showEn: true, apiKey: '', radius: 1000 };
 let S = Object.assign({}, DEFAULTS);
 try { Object.assign(S, JSON.parse(localStorage.getItem('tm.settings') || '{}')); } catch (e) {}
 const saveSettings = () => { try { localStorage.setItem('tm.settings', JSON.stringify(S)); } catch (e) {} };
@@ -175,7 +356,7 @@ async function loadData() {
 
 /* ---------------- state ---------------- */
 const ST = {
-  tab: 'map', me: null, exCat: 'first', exSub: '', exSort: 'pop', exTop: false, exIO: '', exCenter: null, exResults: [], exView: 'list',
+  tab: 'map', me: null, exCat: 'first', exSub: '', exSort: 'pop', exTop: false, evRange: 'week', exIO: '', exCenter: null, exResults: [], exView: 'list',
   listId: null, sel: new Set(), mapFilter: 'all', savedQ: '', sort: 'near', detail: null,
 };
 
@@ -213,6 +394,8 @@ function relTo(p) {
 function openNow(oh, now = new Date()) {
   if (!oh || typeof oh !== 'string') return null;
   const s = oh.trim(); if (s === '24/7') return true;
+  // only trust OpenStreetMap-style hours (two-letter days); free text like "Tue-Sat" or "daily" gives no badge
+  if (/[A-Za-z]{3,}/.test(s.replace(/\b(off|closed)\b/gi, ''))) return null;
   const DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
   const today = DAYS[now.getDay()], mins = now.getHours() * 60 + now.getMinutes();
   const yday = DAYS[(now.getDay() + 6) % 7];
@@ -495,7 +678,14 @@ function renderExploreControls() {
   const cats = EXCATS.filter(c => c.id !== 'ideas' || D.ideas.length);
   $('#excats').innerHTML = cats.map(c => `<button class="chip ${ST.exCat === c.id ? 'on' : ''}" data-exc="${c.id}">${c.label}</button>`).join('');
   const ec = EXCATS.find(x => x.id === ST.exCat) || EXCATS[0];
-  $('#exsubs').innerHTML = ec.subs ? `<button class="chip sm ${ST.exSub ? '' : 'on'}" data-sub="">All</button>` + ec.subs.map(([l, k]) => `<button class="chip sm ${ST.exSub === k ? 'on' : ''}" data-sub="${k}">${l}</button>`).join('') : '';
+  $('#exsubs').innerHTML = ec.subs ? `<button class="chip sm ${ST.exSub ? '' : 'on'}" data-sub="">All</button>` + ec.subs.map(x => `<button class="chip sm ${ST.exSub === x.l ? 'on' : ''}" data-sub="${esc(x.l)}">${esc(x.l)}</button>`).join('') : '';
+  $('#evctl').hidden = !ec.events;
+  if (ec.events) {
+    $('#evctl').innerHTML = `<span class="seg">${[['week', 'Next 7 days'], ['month', 'Next month'], ['3m', '3 months'], ['custom', 'Dates']].map(([k, l]) => `<button data-ev="${k}" class="${(ST.evRange || 'week') === k ? 'on' : ''}">${l}</button>`).join('')}</span>` +
+      (ST.evRange === 'custom' ? `<span class="evd"><input type="date" id="evfrom" value="${esc(S.evFrom || '')}"> to <input type="date" id="evto" value="${esc(S.evTo || '')}"></span>` : '');
+  }
+  $('#exsort [data-sort=date]').hidden = !ec.events;
+  $('#exio').hidden = !!ec.events; $('#extop').hidden = !!ec.events; $$('#exsort [data-sort=pop]').forEach(b => b.hidden = !!ec.events);
   $('#exsubs').hidden = !ec.subs;
   $('#exhint').textContent = ec.hint || ''; $('#exhint').hidden = !ec.hint;
   $$('#exsort button').forEach(b => b.classList.toggle('on', b.dataset.sort === ST.exSort));
@@ -513,83 +703,149 @@ function renderExplore() {
 function renderExResults() {
   let arr = ST.exResults.slice();
   if (ST.exIO) arr = arr.filter(p => p.io === ST.exIO || p.io === 'both' || !p.io);
-  if (ST.exTop) arr = arr.filter(p => popOf(p) >= 2 || (p.score || 0) >= 24);
-  if (ST.exSort === 'pop') arr.sort((a, b) => ((b.score ?? popOf(b) * 10) - (a.score ?? popOf(a) * 10)) || a._d - b._d);
+  if (ST.exTop) arr = arr.filter(p => p.wvPick || popOf(p) >= 2 || (p.score || 0) >= 24);
+  if (ST.exSort === 'date') arr.sort((a, b) => String(a.eventDate || '9') + (a.eventTime || '') < String(b.eventDate || '9') + (b.eventTime || '') ? -1 : 1);
+  else if (ST.exSort === 'pop') arr.sort((a, b) => ((b.score ?? popOf(b) * 10) - (a.score ?? popOf(a) * 10)) || a._d - b._d);
   else if (ST.exSort === 'az') arr.sort((a, b) => displayName(a).localeCompare(displayName(b)));
   else arr.sort((a, b) => a._d - b._d);
   $('#exlist').innerHTML = arr.map(p => rowHTML(p, { save: true, src: true, noOpen: !p.hours })).join('') ||
-    (ST.exBusy || ST.exNote ? '' : `<div class="empty">${ST.exTop && ST.exResults.length ? 'None of these are marked popular. Turn off <b>Popular only</b> to see all ' + ST.exResults.length + '.' : 'No results here. Try a bigger distance, another category, or search for a place.'}</div>`);
+    (ST.exBusy || ST.exNote ? '' : `<div class="empty">${ST.exTop && ST.exResults.length ? 'None of these are guide picks or well known. Turn off <b>Popular only</b> to see all ' + ST.exResults.length + '.' : 'No results here. Try a bigger distance, another category, or search for a place.'}</div>`);
   renderMapPins();
 }
 let exSeq = 0;
+const badGeoCats = new Set();
+async function geoSafe(c, radius, cats) {
+  const list = cats.split(',').filter(x => x && !badGeoCats.has(x));
+  if (!list.length) return [];
+  try { const j = await geoPlaces(c, radius, list.join(',')); return j.features || []; }
+  catch (e) {
+    if (e.status !== 400 || list.length === 1) { if (e.status === 400) badGeoCats.add(list[0]); throw e; }
+    // one of the categories isn't recognised: try them one by one and remember the bad ones
+    const parts = await Promise.all(list.map(cat1 => geoPlaces(c, radius, cat1).then(j => j.features || []).catch(err => { if (err.status === 400) badGeoCats.add(cat1); return []; })));
+    return parts.flat();
+  }
+}
 async function runExplore() {
   const seq = ++exSeq, c = ST.exCenter, ec = EXCATS.find(x => x.id === ST.exCat) || EXCATS[0];
   if (ec.minRadius && +S.radius < ec.minRadius) { S.radius = ec.minRadius; saveSettings(); }
-  const radius = +S.radius, kinds = ST.exSub || ec.kinds;
+  const radius = +S.radius, sub = ec.subs && ec.subs.find(x => x.l === ST.exSub);
   ST.exBusy = true; renderExploreControls();
   const st = $('#exstatus'); st.className = 'status'; st.textContent = 'Searching…';
   $('#exlist').innerHTML = '';
-  const out = [], notes = [];
+  const out = [], notes = [], used = new Set(), tasks = [];
+  const add = p => { if (p) { out.push(p); used.add(p.src.replace(/ · .*/, '')); } };
   // Claude ideas near the area (work offline too)
   D.ideas.forEach(p => {
-    if (distM(c, p) <= radius && (!ec.cats || ec.cats.includes(p.cat) || ec.ideasOnly) && (!ec.first || popOf(p) >= 2 || /first|must/i.test(p.tags || '')) && (!ec.local || /local|gem|fun/i.test(p.tags || '') || ec.cats.includes(p.cat)))
-      out.push(Object.assign({}, p, { _d: distM(c, p), score: popOf(p) * 10 + 5 }));
+    const d = distM(c, p);
+    if (d > radius) return;
+    if (!(ec.ideasOnly || !ec.cats || ec.cats.includes(p.cat))) return;
+    if (ec.first && !(popOf(p) >= 2 || /first|must/i.test(p.tags || ''))) return;
+    if (sub && sub.re && !sub.re.test(p.name + ' ' + (p.desc || '') + ' ' + (p.tags || ''))) return;
+    add(Object.assign({}, p, { _d: d, score: popOf(p) * 10 + 5 }));
   });
+  const online = navigator.onLine !== false;
   if (!ec.ideasOnly) {
-    if (!navigator.onLine) notes.push('You are offline: showing Claude ideas only.');
-    else if (ec.wiki) {
+    if (ec.events) {
+      if (!S.tmKey) notes.push('Add a free Ticketmaster key in Settings → Sources to see events.');
+      else if (!online) notes.push('Events need a connection.');
+      else tasks.push((async () => {
+        const [from, to] = eventRange();
+        try { const j = await tmEvents(c, Math.max(radius, 5000), from, to); ((j._embedded && j._embedded.events) || []).forEach(e => add(tmToPlace(e, c))); }
+        catch (e) { notes.push(e.status === 401 ? 'Ticketmaster did not accept the key. Check it in Settings.' : 'Ticketmaster did not respond (' + e.message + ').'); }
+      })());
+    }
+    if (ec.wiki) {
+      if (!online) notes.push('Landmarks need a connection.');
+      else tasks.push((async () => {
+        try {
+          const j = await wikiNearby(c, radius);
+          Object.values((j.query && j.query.pages) || {}).forEach(pg => {
+            if (!pg.coordinates) return;
+            const p = { id: 'wiki:' + pg.pageid, name: pg.title, lat: pg.coordinates[0].lat, lon: pg.coordinates[0].lon, desc: pg.extract || pg.description || '',
+              wiki: pg.fullurl, img: pg.thumbnail && pg.thumbnail.source, cat: catFromText(pg.description || pg.title), src: 'Wikipedia' };
+            if (p.cat === 'other') p.cat = 'sight';
+            p.io = cat(p.cat).io; p._d = distM(c, p); add(p);
+          });
+        } catch (e) { notes.push('Wikipedia did not respond (' + e.message + ').'); }
+      })());
+    }
+    // Wikivoyage travel guides (free; guides you've opened before work offline)
+    if (ec.wv && S.srcWv !== false && !(sub && !sub.re && !sub.tier)) tasks.push((async () => {
       try {
-        const j = await wikiNearby(c, radius);
-        Object.values((j.query && j.query.pages) || {}).forEach(pg => {
-          if (!pg.coordinates) return;
-          const p = { id: 'wiki:' + pg.pageid, name: pg.title, lat: pg.coordinates[0].lat, lon: pg.coordinates[0].lon, desc: pg.extract || pg.description || '',
-            wiki: pg.fullurl, img: pg.thumbnail && pg.thumbnail.source, cat: catFromText(pg.description || pg.title), src: 'Wikipedia' };
-          if (p.cat === 'other') p.cat = 'sight';
-          p.io = cat(p.cat).io; p._d = distM(c, p); out.push(p);
+        const items = await wvListings(c, radius);
+        items.forEach(p => {
+          if (!ec.wv.includes(p.wvType)) return;
+          const d = distM(c, p); if (d > radius) return;
+          const txt = p.name + ' ' + (p.nameLocal || '') + ' ' + (p.desc || '') + ' ' + (p.wvSection || '');
+          if (ec.wvOnly && !ec.wvOnly.test(txt)) return;
+          if (ec.wvNot && ec.wvNot.test(txt)) return;
+          if (sub && sub.tier && p.tier !== sub.tier) return;
+          if (sub && sub.re && !sub.re.test(txt)) return;
+          let score = 24 + (p.wikidata ? 5 : 0) + Math.min(4, Math.floor((p.desc || '').length / 80));
+          if (ec.first && p.wvType === 'see') score += 2;
+          add(Object.assign({}, p, { _d: d, score }));
         });
-      } catch (e) { notes.push('Wikipedia did not respond (' + e.message + ').'); }
-    } else if (!S.apiKey) {
-      notes.push('Add your free OpenTripMap key in Settings to see things to do. Landmarks and search work without it.');
-    } else {
+      } catch (e) { notes.push('Wikivoyage did not respond (' + e.message + ').'); }
+    })());
+    // Geoapify (OpenStreetMap) — restaurants, cafés, bars, activities
+    const geoCats = sub ? (sub.tier ? null : sub.geo) : ec.geo;
+    if (geoCats && S.srcGeo !== false && online) {
+      if (!S.geoKey) ST.needGeoKey = true;
+      else tasks.push((async () => {
+        try { (await geoSafe(c, radius, geoCats)).forEach(f => add(geoToPlace(f, c))); }
+        catch (e) { notes.push(e.status === 401 || e.status === 403 ? 'Geoapify did not accept the key. Check it in Settings.' : 'Geoapify did not respond (' + e.message + ').'); }
+      })());
+    }
+    // OpenTripMap (optional)
+    const kinds = sub ? (sub.tier ? null : sub.otm) : ec.otm;
+    if (kinds && S.apiKey && S.srcOtm !== false && online) tasks.push((async () => {
       try {
         let j;
-        let usedKinds = kinds;
         try { j = await otmRadius(c, radius, kinds, ec.rate); }
-        catch (e) { if (e.status === 400 && ST.exSub) { usedKinds = ec.kinds; notes.push('That type isn’t listed here, so showing all ' + ec.label.replace(/^\S+\s/, '') + '.'); j = await otmRadius(c, radius, ec.kinds, ec.rate); } else throw e; }
+        catch (e) { if (e.status === 400 && sub) j = await otmRadius(c, radius, ec.otm, ec.rate); else throw e; }
         for (const lower of ['2', '1']) {
-          if (Array.isArray(j) && j.length < 8 && +ec.rate > +lower && !ST.exSub) { const j2 = await otmRadius(c, radius, usedKinds, lower); if (Array.isArray(j2) && j2.length > j.length) j = j2; }
+          if (Array.isArray(j) && j.length < 8 && +ec.rate > +lower && !sub) { const j2 = await otmRadius(c, radius, kinds, lower); if (Array.isArray(j2) && j2.length > j.length) j = j2; }
         }
         (Array.isArray(j) ? j : []).forEach(o => {
           if (!o.name || !o.point) return;
           const cc = catFromKinds(o.kinds);
-          out.push({ id: 'otm:' + o.xid, xid: o.xid, name: o.name, lat: o.point.lat, lon: o.point.lon, kinds: o.kinds, cat: cc, io: ioFromKinds(cc, o.kinds),
-            osm: o.osm, wikidata: o.wikidata, rate: o.rate, src: 'OpenTripMap', _d: o.dist != null ? o.dist : distM(c, { lat: o.point.lat, lon: o.point.lon }) });
-          const last = out[out.length - 1];
-          last.score = ec.first ? firstVisitScore(last) : popOf(last) * 10 + (heritageOf(last) ? 1 : 0) + (last.wikidata ? 2 : 0);
-          if (ec.local) last.score -= popOf(last) >= 3 ? 8 : 0; // favour smaller places for "local fun"
+          const p = { id: 'otm:' + o.xid, xid: o.xid, name: o.name, lat: o.point.lat, lon: o.point.lon, kinds: o.kinds, cat: cc, io: ioFromKinds(cc, o.kinds),
+            osm: o.osm, wikidata: o.wikidata, rate: o.rate, src: 'OpenTripMap', _d: o.dist != null ? o.dist : distM(c, { lat: o.point.lat, lon: o.point.lon }) };
+          p.score = ec.first ? firstVisitScore(p) : popOf(p) * 10 + (heritageOf(p) ? 1 : 0) + (p.wikidata ? 2 : 0);
+          if (ec.local && popOf(p) >= 3) p.score -= 8;
+          if (ec.first && p.score < 18) return;
+          add(p);
         });
-        if (ec.first && out.filter(p => p.src === 'OpenTripMap' && p.score >= 18).length >= 10) {
-          for (let i = out.length - 1; i >= 0; i--) if (out[i].src === 'OpenTripMap' && out[i].score < 18) out.splice(i, 1);
-        }
       } catch (e) {
-        notes.push(e.status === 401 || e.status === 403 ? 'OpenTripMap did not accept the API key. Check it in Settings.' :
-          e.name === 'AbortError' ? 'OpenTripMap took too long to answer. Try again.' : 'OpenTripMap did not respond (' + e.message + ').');
+        notes.push(e.status === 401 || e.status === 403 ? 'OpenTripMap did not accept the key. Check it in Settings.' : 'OpenTripMap did not respond (' + e.message + ').');
       }
-    }
+    })());
   }
+  await Promise.all(tasks);
   if (seq !== exSeq) return;
-  // de-duplicate by name+proximity, prefer saved copies
-  const seen = []; const res = [];
-  out.sort((a, b) => (popOf(b) - popOf(a)) || a._d - b._d);
+  if (!online && !ec.ideasOnly && !ec.events) notes.push('Offline: showing guides you opened before and Claude ideas.');
+  if (ST.needGeoKey && !ec.events && !ec.wiki && !ec.ideasOnly && ec.geo) notes.push('Tip: add a free Geoapify key in Settings → Sources for many more restaurants, cafés, bars and activities.');
+  ST.needGeoKey = false;
+  // merge duplicates (same name nearby, or same Wikidata item); the guide's entry wins, other sources fill gaps
+  const norm = s => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/^(the|le|la|les|l')\s+/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  out.sort((a, b) => (b.score || 0) - (a.score || 0));
+  const res = [];
   for (const p of out) {
-    const key = (p.name || '').toLowerCase();
-    if (seen.some(s => s.key === key && distM(s, p) < 80)) continue;
-    seen.push({ key, lat: p.lat, lon: p.lon });
-    res.push(saved(p.id) ? Object.assign({}, p, saved(p.id)) : p);
+    const k = norm(p.name), kl = norm(p.nameLocal);
+    const twin = res.find(r => (p.wikidata && r.wikidata === p.wikidata) || ((norm(r.name) === k || (kl && norm(r.name) === kl) || (r.nameLocal && norm(r.nameLocal) === k)) && distM(r, p) < 150));
+    if (twin) {
+      ['hours', 'url', 'phone', 'address', 'desc', 'img', 'xid', 'osm', 'wiki', 'rate', 'kinds', 'nameLocal', 'wvPick', 'guide', 'tier', 'price', 'eventDate', 'hoursText'].forEach(f => { if (!twin[f] && p[f]) twin[f] = p[f]; });
+      if (p.wvPick && p.desc) twin.desc = p.desc; // the guide's write-up is the most useful description
+      twin.score = Math.max(twin.score || 0, p.score || 0) + 2;
+      if (!twin.also) twin.also = []; if (!twin.src.startsWith(p.src.replace(/ · .*/, ''))) twin.also.push(p.src.replace(/ · .*/, ''));
+      continue;
+    }
+    const copy = Object.assign({}, p);
+    res.push(saved(p.id) ? Object.assign(copy, saved(p.id)) : copy);
   }
   ST.exResults = res; ST.exBusy = false; ST.exNote = notes.length > 0;
   st.className = 'status' + (notes.length && !res.length ? ' err' : '');
-  st.textContent = (res.length ? `${res.length} found within ${radLabel(radius)}. ` : '') + notes.join(' ');
+  st.textContent = (res.length ? `${res.length} found within ${radLabel(ec.events ? Math.max(radius, 5000) : radius)}${used.size ? ' · from ' + [...used].join(', ') : ''}. ` : '') + notes.join(' ');
   renderExploreControls(); renderExResults();
   if (ST.exView === 'map') fitTo(res.slice(0, 60));
 }
@@ -716,7 +972,8 @@ function renderDetail() {
   const c = cat(p.cat), rel = relTo(p), sv = saved(p.id), ls = listsOf(p.id);
   const hd = p.img ? `<img src="${esc(p.img)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : `<div class="bigic ${c.cls}">${c.icon}</div>`;
   const ioSeg = `<span class="seg" id="dio">${['in', 'out', 'both'].map(x => `<button data-dio="${x}" class="${(p.io || 'both') === x ? 'on' : ''}">${{ in: 'Indoor', out: 'Outdoor', both: 'Both' }[x]}</button>`).join('')}</span>`;
-  const links = [p.url && `<a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">Website</a>`, p.wiki && `<a href="${esc(safeUrl(p.wiki))}" target="_blank" rel="noopener">Wikipedia</a>`].filter(Boolean).join(' · ');
+  const links = [p.url && `<a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener">${p.event ? 'Tickets' : 'Website'}</a>`, p.wiki && `<a href="${esc(safeUrl(p.wiki))}" target="_blank" rel="noopener">Wikipedia</a>`,
+    p.guide && `<a href="${esc(p.guide)}" target="_blank" rel="noopener">Wikivoyage guide</a>`].filter(Boolean).join(' · ');
   $('#detail').innerHTML = `
     <div class="d-hd ${p.img ? '' : c.cls}">${hd}<div class="d-top"><button class="rbtn" data-d="close" aria-label="Back">‹</button>
       <button class="rbtn" data-d="showmap" aria-label="Show on map">🗺</button></div></div>
@@ -737,12 +994,12 @@ function renderDetail() {
         <b>Category</b><span><select id="dcat">${CAT_KEYS.map(k => `<option value="${k}" ${p.cat === k ? 'selected' : ''}>${CATS[k].icon} ${CATS[k].label}</option>`).join('')}</select></span>
         <b>Indoor?</b><span>${ioSeg}</span>
         ${p.address ? `<b>Address</b><span>${esc(p.address)}</span>` : ''}
-        ${p.hours ? `<b>Hours</b><span>${esc(p.hours)}</span>` : ''}
+        ${p.hours || p.hoursText ? `<b>Hours</b><span>${esc(p.hours || p.hoursText)}</span>` : ''}
         ${p.price ? `<b>Price</b><span>${esc(p.price)}</span>` : ''}
         ${p.phone ? `<b>Phone</b><span><a href="tel:${esc(p.phone.replace(/\s/g, ''))}">${esc(p.phone)}</a></span>` : ''}
         ${links ? `<b>Links</b><span>${links}</span>` : ''}
       </div>
-      <div class="srcnote">From ${esc(p.src || 'you')}${sv ? ' · saved ' + new Date(sv.savedAt).toLocaleDateString() : ''}${p.enriched || !navigator.onLine ? '' : ' · loading details…'}</div>
+      <div class="srcnote">From ${esc(p.src || 'you')}${p.also && p.also.length ? ' + ' + esc(p.also.join(', ')) : ''}${sv ? ' · saved ' + new Date(sv.savedAt).toLocaleDateString() : ''}${p.enriched || !navigator.onLine ? '' : ' · loading details…'}</div>
       ${sv ? '<button class="btn danger sm" data-d="forget" style="margin-top:14px">Remove from all lists</button>' : ''}
     </div>`;
   wireDirButton();
@@ -863,9 +1120,10 @@ function placeText(p, notes) {
   parts.push(cat(p.cat).label + (p.io === 'in' ? ' · Indoor' : p.io === 'out' ? ' · Outdoor' : ''));
   if (notes && p.notes) parts.push('Notes: ' + p.notes);
   if (notes && p.visited) parts.push('Visited ' + new Date(p.visitedAt || Date.now()).toLocaleDateString());
+  if (p.event) parts.push('Event: ' + fmtEventDate(p));
   if (p.desc) parts.push(p.desc.length > 600 ? p.desc.slice(0, 597) + '…' : p.desc);
   if (p.address) parts.push(p.address);
-  if (p.hours) parts.push('Hours: ' + p.hours);
+  if (p.hours || p.hoursText) parts.push('Hours: ' + (p.hours || p.hoursText));
   if (p.price) parts.push('Price: ' + p.price);
   if (p.url) parts.push(safeUrl(p.url));
   if (p.wiki) parts.push(safeUrl(p.wiki));
@@ -974,15 +1232,22 @@ function renderSettings() {
     <div class="it"><span>Travel mode</span><select id="setmode">${[['walk', 'Walking'], ['transit', 'Public transport'], ['drive', 'Driving'], ['bike', 'Cycling']].map(([k, v]) => `<option value="${k}" ${S.mode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div></div>
   <div class="gl">Organic Maps</div><div class="grp">
     <button class="it" data-act="export"><span class="lk">⇪ Export a list to Organic Maps</span><span class="v">KML ›</span></button></div>
-  <div class="gl">Find things to do</div><div class="grp">
-    <div class="it"><span style="flex:none">OpenTripMap key</span><input type="password" id="setkey" value="${esc(S.apiKey)}" placeholder="Paste your free key" autocomplete="off" spellcheck="false"><button class="btn sm" data-act="showkey">Show</button></div>
-    <div class="it"><small>Free key from dev.opentripmap.org. It is stored only on this device and is not included in backups.</small></div></div>
+  <div class="gl">Sources for Explore</div><div class="grp">
+    <button class="it" data-toggle="srcWv"><span>📘 Wikivoyage travel guides<small>What travellers recommend: sights, activities, restaurants, bars, hotels. Free, no key. Guides you open are kept for offline use.</small></span>${sw(S.srcWv !== false)}</button>
+    <div class="it"><span style="flex:none">🗺 Geoapify<small>Restaurants, cafés, bars, activities (OpenStreetMap)</small></span></div>
+    <div class="it"><input type="password" id="setgeo" value="${esc(S.geoKey || '')}" placeholder="Free key from myprojects.geoapify.com" autocomplete="off" spellcheck="false"><button class="btn sm" data-act="show" data-for="setgeo">Show</button></div>
+    <div class="it"><span style="flex:none">🎫 Ticketmaster events<small>Concerts, sports, shows near you by date</small></span></div>
+    <div class="it"><input type="password" id="settm" value="${esc(S.tmKey || '')}" placeholder="Free key from developer.ticketmaster.com" autocomplete="off" spellcheck="false"><button class="btn sm" data-act="show" data-for="settm">Show</button></div>
+    <div class="it"><span style="flex:none">🧭 OpenTripMap<small>Landmarks and how well known they are (optional)</small></span></div>
+    <div class="it"><input type="password" id="setkey" value="${esc(S.apiKey)}" placeholder="Free key from dev.opentripmap.org" autocomplete="off" spellcheck="false"><button class="btn sm" data-act="show" data-for="setkey">Show</button></div>
+    <div class="it" style="opacity:.6"><span>⭐ Google Places <small>Coming later: star ratings and review counts for food, cafés and activities. Needs a Google Cloud key with billing.</small></span><span class="v">Later</span></div>
+    <div class="it"><small>Keys stay on this device only and are never included in backups.</small></div></div>
   <div class="gl">Your data</div><div class="grp">
     <button class="it" data-act="ideas"><span class="lk">📄 Import ideas file from Claude</span><span class="v">${D.ideas.length ? D.ideas.length + ' ideas ›' : '›'}</span></button>
     ${D.ideas.length ? '<button class="it" data-act="clearideas"><span>Clear Claude ideas</span><span class="v">›</span></button>' : ''}
     <button class="it" data-act="backup"><span>Back up saved places<small>${Object.keys(D.places).length} places · ${D.lists.length} lists</small></span><span class="v">Export ›</span></button>
     <button class="it" data-act="restore"><span>Restore from a backup</span><span class="v">Import ›</span></button></div>
-  <div class="gl">About</div><div class="grp"><div class="it"><small>Travel Map ${VERSION}. Map © OpenStreetMap contributors, tiles by OpenFreeMap. Places from OpenTripMap, OpenStreetMap (Photon, Overpass) and Wikipedia. Everything you save stays on this device.</small></div></div>
+  <div class="gl">About</div><div class="grp"><div class="it"><small>Travel Map ${VERSION}. Map © OpenStreetMap contributors, tiles by OpenFreeMap. Places from Wikivoyage (CC BY-SA), Powered by Geoapify, Ticketmaster, OpenTripMap, OpenStreetMap (Photon, Overpass) and Wikipedia. Everything you save stays on this device.</small></div></div>
   <div style="height:20px"></div>`;
 }
 function settingsClick(ev) {
@@ -990,7 +1255,7 @@ function settingsClick(ev) {
   const s = ev.target.closest('[data-set]'); if (s) { const [k, v] = s.dataset.set.split(':'); S[k] = v; saveSettings(); applyTheme(); renderSettings(); return; }
   const a = ev.target.closest('[data-act]'); if (!a) return;
   const act = a.dataset.act;
-  if (act === 'showkey') { const i = $('#setkey'); i.type = i.type === 'password' ? 'text' : 'password'; a.textContent = i.type === 'password' ? 'Show' : 'Hide'; }
+  if (act === 'show') { const i = $('#' + a.dataset.for); i.type = i.type === 'password' ? 'text' : 'password'; a.textContent = i.type === 'password' ? 'Show' : 'Hide'; }
   if (act === 'export') { setTab('lists'); exportSheet(ST.listId); }
   if (act === 'ideas') pickFile('.json,.csv,application/json,text/csv,text/plain', importIdeas);
   if (act === 'clearideas') { D.ideas = []; persist(); renderSettings(); toast('Claude ideas cleared'); }
@@ -1003,7 +1268,7 @@ function pickFile(accept, cb) {
   f.click();
 }
 async function backup() {
-  const S2 = Object.assign({}, S); delete S2.apiKey;
+  const S2 = Object.assign({}, S); delete S2.apiKey; delete S2.geoKey; delete S2.tmKey; delete S2.googleKey;
   const blob = new Blob([JSON.stringify({ app: 'travel-map', version: 1, exported: new Date().toISOString(), data: D, settings: S2 }, null, 1)], { type: 'application/json' });
   const r = await shareFile(blob, 'Travel Map backup ' + new Date().toISOString().slice(0, 10) + '.json', 'Travel Map backup');
   if (r !== 'cancelled') toast('Backup ready');
@@ -1148,6 +1413,8 @@ function wire() {
   $('#exsugg').addEventListener('click', e => { const b = e.target.closest('[data-sug]'); if (b) pickSuggestion(ST.sugg[+b.dataset.sug]); });
   $('#excats').addEventListener('click', e => { const b = e.target.closest('[data-exc]'); if (!b) return; ST.exCat = b.dataset.exc; ST.exSub = ''; const ec = EXCATS.find(x => x.id === ST.exCat); if (ec && ec.sort) ST.exSort = ec.sort; runExplore(); });
   $('#exsubs').addEventListener('click', e => { const b = e.target.closest('[data-sub]'); if (b) { ST.exSub = b.dataset.sub; runExplore(); } });
+  $('#evctl').addEventListener('click', e => { const b = e.target.closest('[data-ev]'); if (!b) return; ST.evRange = b.dataset.ev; if (b.dataset.ev === 'custom' && !(S.evFrom && S.evTo)) { renderExploreControls(); return; } runExplore(); });
+  $('#evctl').addEventListener('change', e => { if (e.target.id === 'evfrom') S.evFrom = e.target.value; if (e.target.id === 'evto') S.evTo = e.target.value; saveSettings(); if (S.evFrom && S.evTo) runExplore(); });
   $('#exsort').addEventListener('click', e => { const b = e.target.closest('[data-sort]'); if (b) { ST.exSort = b.dataset.sort; renderExploreControls(); renderExResults(); } });
   $('#extop').addEventListener('click', () => { ST.exTop = !ST.exTop; renderExploreControls(); renderExResults(); });
   $('#askclaude').addEventListener('click', askClaudeSheet);
@@ -1173,7 +1440,10 @@ function wire() {
     if (e.target.id === 'setdir') { S.dirApp = e.target.value; saveSettings(); }
     if (e.target.id === 'setmode') { S.mode = e.target.value; saveSettings(); }
   });
-  $('#settings').addEventListener('input', e => { if (e.target.id === 'setkey') { S.apiKey = e.target.value.trim(); saveSettings(); } });
+  $('#settings').addEventListener('input', e => {
+    const k = { setkey: 'apiKey', setgeo: 'geoKey', settm: 'tmKey' }[e.target.id];
+    if (k) { S[k] = e.target.value.trim(); saveSettings(); }
+  });
   // detail
   $('#detail').addEventListener('click', e => {
     const b = e.target.closest('[data-d]'); if (b) {
@@ -1257,7 +1527,7 @@ function initSheetDrag() {
   await loadData();
   ST.listId = D.lists[0] && D.lists[0].id;
   wire(); initMap(); setTab('map');
-  if (Object.keys(D.places).length === 0 && !S.apiKey) setTimeout(() => toast('Tip: add your free OpenTripMap key in Settings, then open Explore.', 4500), 800);
+  if (Object.keys(D.places).length === 0 && !S.geoKey) setTimeout(() => toast('Tip: Explore works now with Wikivoyage. Add free Geoapify and Ticketmaster keys in Settings for more.', 4500), 800);
   // start location quietly if already allowed
   try { if (navigator.permissions) { const p = await navigator.permissions.query({ name: 'geolocation' }); if (p.state === 'granted') startGeo(false); } } catch (e) {}
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

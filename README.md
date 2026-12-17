@@ -56,8 +56,19 @@ JSON (or CSV with the same column names). Each place needs `name`, `lat` and `lo
 
 Imported ideas appear in **Explore** near where they are (marked "Claude file"), even offline. You can also add them all to a list in one tap.
 
+## Sources for Explore (Settings → Sources)
+| Source | Key | What it adds |
+|---|---|---|
+| 📘 Wikivoyage travel guides | none | What travellers recommend: See, Do, Eat (budget / mid-range / splurge), Drink, Buy, Sleep, with hours, prices and a write-up. Guides you open are kept for offline use. |
+| 🗺 Geoapify | free, no card ([myprojects.geoapify.com](https://myprojects.geoapify.com)) | Many more restaurants, cafés, bars, spas, cinemas, parks (OpenStreetMap data, 3,000 credits/day) |
+| 🎫 Ticketmaster | free ([developer.ticketmaster.com](https://developer.ticketmaster.com)) | Events near you by date: concerts, sports, shows |
+| 🧭 OpenTripMap | free, optional | Landmarks and how well known they are |
+| ⭐ Google Places | later | Star ratings and review counts (needs a Google Cloud key with billing) |
+
+Results from different sources are merged when they're the same place. Wikivoyage entries show a **📘 Guide pick** badge and rank highest under **Popular**.
+
 ## Data sources
-Map © OpenStreetMap contributors, tiles by [OpenFreeMap](https://openfreemap.org). Places from [OpenTripMap](https://opentripmap.io), OpenStreetMap ([Photon](https://photon.komoot.io), [Overpass](https://overpass-api.de)) and Wikipedia. MapLibre GL JS (BSD-3-Clause).
+Map © OpenStreetMap contributors, tiles by [OpenFreeMap](https://openfreemap.org). Places from [Wikivoyage](https://en.wikivoyage.org) (CC BY-SA), [Geoapify](https://www.geoapify.com), [Ticketmaster](https://developer.ticketmaster.com), [OpenTripMap](https://opentripmap.io), OpenStreetMap ([Photon](https://photon.komoot.io), [Overpass](https://overpass-api.de)) and Wikipedia. MapLibre GL JS (BSD-3-Clause).
 
 ## Files
 `index.html`, `app.css`, `app.js` (the whole app, no build step), `sw.js` (offline cache), `manifest.webmanifest`, `icons/`.

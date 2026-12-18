@@ -2,7 +2,7 @@
    Single-file app, no build step. Data stays on this device (IndexedDB + localStorage). */
 'use strict';
 
-const VERSION = '1.2.2';
+const VERSION = '1.3.0';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -102,7 +102,7 @@ const EXCATS = [
     cats: null, minRadius: 5000, sort: 'pop', first: true, hint: 'The sights and experiences travellers recommend most: a good first list for a city you have never been to.' },
   { id: 'local', label: '🎉 Local fun', wv: ['do', 'drink'], geo: 'entertainment,leisure.spa,leisure.park,commercial.marketplace', otm: 'amusements,theatres_and_entertainments,sport,winter_sports,baths_and_saunas,cinemas', rate: '1',
     cats: ['act', 'out', 'shop', 'night'], sort: 'near', local: true, hint: 'Fun things nearby, including smaller places off the main tourist trail. Nearest first.' },
-  { id: 'events', label: '🎫 Events', events: true, cats: [], sort: 'date', hint: 'Concerts, sports, shows and more from Ticketmaster, by date.' },
+  { id: 'events', label: '🎫 Events', events: true, wv: ['see', 'do', 'event'], festOnly: true, cats: [], sort: 'date', hint: 'Festivals and events on during your dates, from travel guides and Wikidata (free, anywhere). Use Ask Claude for concerts and one-off events; a Ticketmaster key is optional.' },
   { id: 'sights', label: '⛪ Sights', wv: ['see'], wvNot: /muse|musée|gallery|galerie/i, geo: 'tourism.sights,tourism.attraction', otm: 'architecture,historic,religion,cultural,urban_environment', rate: '2', cats: ['sight'], sort: 'pop',
     subs: [{ l: 'Historic', otm: 'historic_districts,historic', geo: 'tourism.sights', re: /histor|old|vieux|heritage|fort/i }, { l: 'Churches', otm: 'churches,cathedrals', geo: 'tourism.sights.place_of_worship', re: /church|basilica|cathedral|chapel|église|oratory/i },
       { l: 'Viewpoints', otm: 'view_points', geo: 'tourism.attraction.viewpoint', re: /view|lookout|belvédère|observ/i }, { l: 'Monuments', otm: 'monuments_and_memorials', geo: 'tourism.sights.memorial', re: /monument|memorial|statue/i }] },
@@ -142,8 +142,46 @@ function firstVisitScore(p) {
   if (/other_buildings_and_structures|banks|skyscrapers|destroyed_objects|cemeteries/.test(k)) s -= 6;
   return s;
 }
+/* ---------- months (for festivals that happen every year) ---------- */
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MON_RE = /\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec|janvier|février|mars|avril|juin|juillet|août|septembre|octobre|novembre|décembre)\b\.?(?:\s*(?:–|—|-|to|through|until|and|à|au)\s*(?:early |mid-?|late |the end of |the beginning of |début |fin )?(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec|janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre)\b)?/g;
+function monIdx(w) {
+  w = w.toLowerCase();
+  const fr = { janvier: 0, 'février': 1, mars: 2, avril: 3, mai: 4, juin: 5, juillet: 6, 'août': 7, septembre: 8, octobre: 9, novembre: 10, 'décembre': 11 };
+  if (w in fr) return fr[w];
+  return MON.findIndex(m => w.startsWith(m.toLowerCase()));
+}
+function monthsIn(text) {
+  const out = new Set(), t = String(text || '');
+  for (const m of t.matchAll(MON_RE)) {
+    const a = monIdx(m[1]); if (a < 0) continue;
+    const b = m[2] ? monIdx(m[2]) : a;
+    for (let k = a, n = 0; n < 12; k = (k + 1) % 12, n++) { out.add(k); if (k === b) break; }
+  }
+  if (!out.size && /\b(every|each|all) winter\b|\bwinter festival\b|\bfestival d'hiver\b/i.test(t)) [11, 0, 1].forEach(k => out.add(k));
+  return [...out].sort((x, y) => x - y);
+}
+function monthLabel(ms) {
+  if (!ms || !ms.length) return '';
+  if (ms.length >= 12) return 'All year';
+  const set = new Set(ms), runs = [];
+  let start = ms.find(m => !set.has((m + 11) % 12)); if (start == null) start = ms[0];
+  for (let k = start, n = 0; n < 12; k = (k + 1) % 12, n++) {
+    if (!set.has(k)) continue;
+    const last = runs[runs.length - 1];
+    if (last && (last[1] + 1) % 12 === k) last[1] = k; else runs.push([k, k]);
+  }
+  return runs.map(([a, b]) => a === b ? MON[a] : MON[a] + '–' + MON[b]).join(', ');
+}
+function monthsBetween(from, to) {
+  const out = new Set(); const d = new Date(from.getFullYear(), from.getMonth(), 1);
+  while (d <= to && out.size < 12) { out.add(d.getMonth()); d.setMonth(d.getMonth() + 1); }
+  return out;
+}
 function popBadge(p) {
   let h = '';
+  if (!p.event && p.months && p.months.length) h += `<span class="badge ev" title="Usually held in these months. Check the website for this year's dates">📅 ${esc(monthLabel(p.months))}</span>`;
+  if (p.fest && !p.event && !(p.months && p.months.length)) h += '<span class="badge" title="The month is not known. Check the website">📅 Dates vary</span>';
   if (p.wvPick) h += '<span class="badge wv" title="Recommended in the Wikivoyage travel guide">📘 Guide pick</span>';
   const n = popOf(p);
   if (n) h += `<span class="badge pop" title="Popularity ${n} of 3">${'★'.repeat(n)}<i>${'★'.repeat(3 - n)}</i></span>`;
@@ -155,13 +193,15 @@ function popBadge(p) {
 function fmtEventDate(p) {
   if (!p.eventDate) return 'Date to be confirmed';
   const d = new Date(p.eventDate + 'T' + (p.eventTime || '12:00:00'));
-  return d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + (p.eventTime ? ' · ' + p.eventTime.slice(0, 5) : '');
+  const o = { weekday: 'short', day: 'numeric', month: 'short' };
+  if (p.eventEnd && p.eventEnd !== p.eventDate) return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + '–' + new Date(p.eventEnd + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  return d.toLocaleDateString(undefined, o) + (p.eventTime ? ' · ' + p.eventTime.slice(0, 5) : '');
 }
 
 /* ---------- Wikivoyage: travel-guide listings ---------- */
 const WV = 'https://en.wikivoyage.org/w/api.php?';
 const wvMem = {};
-const WV_PARSER = 2;
+const WV_PARSER = 3;
 function wvClean(s) {
   s = String(s || '');
   s = s.replace(/\[\[(?:File|Image):[^\]]*\]\]/gi, '');
@@ -181,13 +221,24 @@ function wvSplit(body) { // split template params on top-level pipes
   }
   out.push(cur); return out;
 }
-function wvParse(wikitext, pageTitle) {
+function wvParse(wikitext, pageTitle, pc) {
   const res = [], text = String(wikitext || '');
   let section = '', sub = '';
-  const re = /(^|\n)(={2,4})\s*([^=\n]+?)\s*\2|\{\{\s*(see|do|eat|drink|buy|sleep|go|listing)\s*(?=\||\n|\}\})/gi;
+  const re = /(^|\n)(={2,4})\s*([^=\n]+?)\s*\2|\{\{\s*(see|do|eat|drink|buy|sleep|go|listing)\s*(?=\||\n|\}\})|\n\*+\s*'''([^'\n]+?)'''([^\n]*)/gi;
+  const evSec = () => /event|festival|celebrat|carnival|holiday|fête/i.test(sub) || /^(events|festivals)/i.test(section);
+  const guide = 'https://en.wikivoyage.org/wiki/' + encodeURIComponent(pageTitle.replace(/ /g, '_')), src = 'Wikivoyage · ' + pageTitle.replace(/^.*\//, '');
   let m;
   while ((m = re.exec(text))) {
     if (m[2]) { if (m[2].length === 2) { section = m[3].toLowerCase(); sub = ''; } else sub = m[3]; continue; }
+    if (m[5] != null) { // a plain "* '''Name''' – text" line: kept only in Events / Festivals sections
+      if (!evSec() || !pc) continue;
+      const name = wvClean(m[5]).replace(/[:.,–—-]+$/, '').trim(), desc = wvClean(m[6]).replace(/^[\s:,.–—-]+/, '');
+      if (!name || name.length > 80) continue;
+      res.push({ id: 'wv:' + (pageTitle + ':' + name).toLowerCase().replace(/[^a-z0-9]+/g, '-'), name, lat: pc.lat, lon: pc.lon, approx: true,
+        cat: 'act', io: /outdoor|open-air|outside|\bpark\b|square|\bplace\b|street|\bport\b/i.test(desc) ? 'out' : 'both', desc, fest: true, months: monthsIn(name + ' ' + desc), wvType: 'event', wvSection: sub,
+        src, wvPick: true, enriched: !!desc, guide });
+      continue;
+    }
     // find the end of this template
     let i = m.index + 2, depth = 1;
     while (i < text.length && depth > 0) {
@@ -200,9 +251,10 @@ function wvParse(wikitext, pageTitle) {
     const f = {};
     parts.forEach(p => { const k = p.indexOf('='); if (k > 0) f[p.slice(0, k).trim().toLowerCase()] = p.slice(k + 1).trim(); });
     if (type === 'listing') type = (f.type || '').toLowerCase() || ({ see: 'see', do: 'do', eat: 'eat', drink: 'drink', buy: 'buy', sleep: 'sleep' }[section] || 'listing');
-    const lat = parseFloat(f.lat), lon = parseFloat(f.long || f.lon);
-    const name = wvClean(f.name);
-    if (!name || isNaN(lat) || isNaN(lon)) continue;
+    let lat = parseFloat(f.lat), lon = parseFloat(f.long || f.lon), approx;
+    const name = wvClean(f.name), isEv = evSec() || /festival|carnival|carnaval|fête des|\bfest\b/i.test(name);
+    if (isNaN(lat) || isNaN(lon)) { if (isEv && pc) { lat = pc.lat; lon = pc.lon; approx = true; } else continue; }
+    if (!name) continue;
     const content = wvClean(f.content || f.description);
     let url = (f.url || '').replace(/\{\{[^}]*\}\}/g, '').trim();
     const tier = /budget|cheap/i.test(sub) ? 1 : /mid/i.test(sub) ? 2 : /splurge|expensive|high|luxury/i.test(sub) ? 3 : undefined;
@@ -217,7 +269,8 @@ function wvParse(wikitext, pageTitle) {
       address: wvClean(f.address) + (f.directions ? ' (' + wvClean(f.directions) + ')' : ''), hoursText: wvClean(f.hours) || undefined, price: wvClean(f.price), url: url || undefined,
       phone: wvClean(f.phone) || undefined, desc: content, wikidata: f.wikidata || undefined, wvType: type, wvSection: sub, tier,
       wiki: f.wikipedia ? 'https://en.wikipedia.org/wiki/' + encodeURIComponent(f.wikipedia.replace(/ /g, '_')) : undefined,
-      src: 'Wikivoyage · ' + pageTitle.replace(/^.*\//, ''), wvPick: true, enriched: !!(content || f.hours), guide: 'https://en.wikivoyage.org/wiki/' + encodeURIComponent(pageTitle.replace(/ /g, '_')),
+      src, wvPick: true, enriched: !!(content || f.hours), guide, approx,
+      fest: isEv || undefined, months: isEv ? monthsIn(name + ' ' + content + ' ' + wvClean(f.hours)) : undefined,
     });
   }
   return res;
@@ -235,13 +288,13 @@ async function wvNearby(c, radius) {
   const j = await withRetry(() => getJSON(WV + q));
   return ((j.query && j.query.geosearch) || []);
 }
-async function wvPage(pageid, title) {
+async function wvPage(pageid, title, pc) {
   if (wvMem[pageid]) return wvMem[pageid];
   const key = 'wv' + WV_PARSER + ':' + pageid; // cached guides are re-read when the parser changes
   try { const c = idb.db && await idb.get(key); if (c && Date.now() - c.at < 14 * 864e5) return (wvMem[pageid] = c.items); } catch (e) {}
   const q = new URLSearchParams({ action: 'parse', pageid, prop: 'wikitext', format: 'json', formatversion: 2, origin: '*' });
   const j = await withRetry(() => getJSON(WV + q));
-  const items = wvParse(j.parse && j.parse.wikitext, (j.parse && j.parse.title) || title);
+  const items = wvParse(j.parse && j.parse.wikitext, (j.parse && j.parse.title) || title, pc);
   wvMem[pageid] = items;
   try { if (idb.db) await idb.set(key, { at: Date.now(), items }); } catch (e) {}
   return items;
@@ -254,8 +307,59 @@ async function wvListings(c, radius) {
   }
   // nearest guides first; skip the big city overview if districts exist (it rarely has listings)
   pages = pages.slice(0, 4);
-  const lists = await Promise.all(pages.map(p => wvPage(p.pageid, p.title).catch(() => [])));
+  const lists = await Promise.all(pages.map(p => wvPage(p.pageid, p.title, p.lat != null ? { lat: p.lat, lon: p.lon } : null).catch(() => [])));
   return lists.flat();
+}
+
+/* ---------- Wikidata: festivals held in the nearest towns (free, worldwide) ---------- */
+const WD_MONTH = { Q108: 0, Q109: 1, Q110: 2, Q118: 3, Q119: 4, Q120: 5, Q121: 6, Q122: 7, Q123: 8, Q124: 9, Q125: 10, Q126: 11 };
+function wdQuery(c) {
+  return `SELECT ?item ?itemLabel ?itemDescription (SAMPLE(?ic) AS ?coord) (SAMPLE(?pl) AS ?pcoord) (SAMPLE(?w) AS ?web) (SAMPLE(?a) AS ?article) (GROUP_CONCAT(DISTINCT STRAFTER(STR(?mo),"entity/");separator=",") AS ?months) WHERE {
+  { SELECT ?place ?pl WHERE {
+      SERVICE wikibase:around { ?place wdt:P625 ?pl . bd:serviceParam wikibase:center "Point(${c.lon.toFixed(4)} ${c.lat.toFixed(4)})"^^geo:wktLiteral ; wikibase:radius "15" . }
+      ?place wdt:P1082 ?pop . FILTER(?pop > 2000)
+    } ORDER BY DESC(?pop) LIMIT 6 }
+  ?item wdt:P276|wdt:P131 ?place .
+  ?item wdt:P31 ?t . ?t wdt:P279* wd:Q132241 .
+  FILTER NOT EXISTS { ?item wdt:P576 [] } FILTER NOT EXISTS { ?item wdt:P582 [] } FILTER NOT EXISTS { ?item wdt:P179 [] }
+  OPTIONAL { ?item wdt:P625 ?ic } OPTIONAL { ?item wdt:P856 ?w } OPTIONAL { ?item wdt:P2922 ?mo }
+  OPTIONAL { ?a schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en,mul,fr,de,es,it,ja,zh". }
+} GROUP BY ?item ?itemLabel ?itemDescription LIMIT 120`;
+}
+const wkt = v => { const m = /Point\(([-\d.eE]+) ([-\d.eE]+)\)/.exec(v || ''); return m ? { lon: +m[1], lat: +m[2] } : null; };
+async function wdFestivals(c) {
+  const key = 'wd1:' + c.lat.toFixed(1) + ',' + c.lon.toFixed(1);
+  try { const hit = idb.db && await idb.get(key); if (hit && (Date.now() - hit.at < 30 * 864e5 || navigator.onLine === false)) return hit.items; } catch (e) {}
+  const j = await withRetry(() => getJSON('https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(wdQuery(c)), { headers: { Accept: 'application/sparql-results+json' } }, 25000));
+  const v = (b, k) => b[k] && b[k].value;
+  let items = ((j.results && j.results.bindings) || []).map(b => {
+    const q = (v(b, 'item') || '').replace(/^.*\//, ''), name = v(b, 'itemLabel') || '', desc = v(b, 'itemDescription') || '';
+    if (!name || /^Q\d+$/.test(name) || /^(19|20)\d\d\b/.test(desc) || /\b(19|20)\d\d\b/.test(name)) return null;
+    const own = wkt(v(b, 'coord')), at = own || wkt(v(b, 'pcoord')); if (!at) return null;
+    const months = (v(b, 'months') || '').split(',').map(x => WD_MONTH[x]).filter(x => x != null);
+    return { id: 'wd:' + q, wikidata: q, name, desc: desc ? desc[0].toUpperCase() + desc.slice(1) : '', lat: at.lat, lon: at.lon, approx: !own || undefined,
+      cat: 'act', io: /film|cinema|cinéma|theat|théâtre|comedy|book|literary|poetry|biennale|art/i.test(name + ' ' + desc) ? 'in' : 'both',
+      fest: true, months, url: v(b, 'web'), wiki: v(b, 'article'), src: 'Wikidata', enriched: true };
+  }).filter(Boolean);
+  // months are often missing: read them from the first lines of the Wikipedia article
+  const need = items.filter(p => !p.months.length && p.wiki);
+  for (let i = 0; i < need.length; i += 20) {
+    const batch = need.slice(i, i + 20), titles = batch.map(p => decodeURIComponent(p.wiki.replace(/^.*\/wiki\//, '')).replace(/_/g, ' '));
+    try {
+      const w = await withRetry(() => getJSON('https://en.wikipedia.org/w/api.php?' + new URLSearchParams({ action: 'query', prop: 'extracts', exintro: 1, explaintext: 1, exsentences: 4, exlimit: 20, titles: titles.join('|'), redirects: 1, format: 'json', origin: '*' })));
+      const pages = Object.values((w.query && w.query.pages) || {}), alias = {};
+      ((w.query && w.query.normalized) || []).concat((w.query && w.query.redirects) || []).forEach(r => alias[r.to] = r.from);
+      pages.forEach(pg => {
+        let t = pg.title, hops = 0; while (alias[t] && !titles.includes(t) && hops++ < 4) t = alias[t];
+        const p = batch[titles.indexOf(t)]; if (!p || !pg.extract) return;
+        p.months = monthsIn(pg.extract);
+        if (!p.desc || p.desc.length < 40) p.desc = pg.extract.split(/(?<=\.)\s/).slice(0, 2).join(' ');
+      });
+    } catch (e) { break; }
+  }
+  try { if (idb.db) await idb.set(key, { at: Date.now(), items }); } catch (e) {}
+  return items;
 }
 
 /* ---------- Geoapify: OpenStreetMap places with good categories ---------- */
@@ -308,6 +412,10 @@ function tmToPlace(e, c) {
     desc: [genre, v.name && 'at ' + v.name].filter(Boolean).join(' ') + (e.info ? '. ' + e.info : ''), price: pr ? `${pr.min ?? ''}${pr.max && pr.max !== pr.min ? '–' + pr.max : ''} ${pr.currency || ''}`.trim() : undefined,
     src: 'Ticketmaster', enriched: true, _d: distM(c, { lat, lon }),
   };
+}
+function evRangeText() {
+  const [f, t] = eventRange(), o = { day: 'numeric', month: 'short' };
+  return f.toLocaleDateString(undefined, o) + '–' + t.toLocaleDateString(undefined, o);
 }
 function eventRange() {
   const now = new Date(), from = new Date(now.getTime() - 3600e3);
@@ -518,10 +626,11 @@ function rowHTML(p, opts = {}) {
   const c = cat(p.cat), rel = relTo(p);
   const sub = c.label + (altName(p) ? ' · ' + esc(altName(p)) : '');
   const badges = popBadge(p) + (opts.noOpen ? '' : openBadge(p)) + ioBadge(p.io) + (opts.src ? `<span class="badge src">${esc(p.src || '')}</span>` : '');
-  let right = `<div class="dist">${rel.txt}<small>${rel.dir}</small></div>`;
+  const dtxt = p.approx && rel.txt ? '~' + rel.txt : rel.txt;
+  let right = `<div class="dist">${dtxt}<small>${p.approx ? 'area' : rel.dir}</small></div>`;
   if (opts.save) {
     const s = saved(p.id) && listsOf(p.id).length;
-    right = `<div class="dist">${rel.txt}</div><button class="btn sv ${s ? '' : 'pri'}" data-save="${esc(p.id)}">${s ? '✓ Saved' : '＋ Save'}</button>`;
+    right = `<div class="dist" ${p.approx ? 'title="Shown at the town centre: check the venue"' : ''}>${dtxt}</div><button class="btn sv ${s ? '' : 'pri'}" data-save="${esc(p.id)}">${s ? '✓ Saved' : '＋ Save'}</button>`;
   }
   const lead = opts.check ? `<span class="ck ${ST.sel.has(p.id) ? 'y' : ''}" data-check="${esc(p.id)}">${ST.sel.has(p.id) ? '✓' : ''}</span>` : '';
   const tick = opts.tick ? `<span class="tick ${p.visited ? 'y' : ''}">${p.visited ? '✓' : ''}</span>` : '';
@@ -713,11 +822,13 @@ function renderExResults() {
   let arr = ST.exResults.slice();
   if (ST.exIO) arr = arr.filter(p => p.io === ST.exIO || p.io === 'both' || !p.io);
   if (ST.exTop) arr = arr.filter(p => p.wvPick || popOf(p) >= 2 || (p.score || 0) >= 24);
-  if (ST.exSort === 'date') arr.sort((a, b) => String(a.eventDate || '9') + (a.eventTime || '') < String(b.eventDate || '9') + (b.eventTime || '') ? -1 : 1);
+  const dk = p => p.eventDate ? p.eventDate + (p.eventTime || '') : (p.onNow ? '8' : '9') + String(99 - Math.min(99, p.score || 0)).padStart(2, '0');
+  if (ST.exSort === 'date') arr.sort((a, b) => dk(a) < dk(b) ? -1 : dk(a) > dk(b) ? 1 : 0);
   else if (ST.exSort === 'pop') arr.sort((a, b) => ((b.score ?? popOf(b) * 10) - (a.score ?? popOf(a) * 10)) || a._d - b._d);
   else if (ST.exSort === 'az') arr.sort((a, b) => displayName(a).localeCompare(displayName(b)));
   else arr.sort((a, b) => a._d - b._d);
-  $('#exlist').innerHTML = arr.map(p => rowHTML(p, { save: true, src: true, noOpen: !p.hours })).join('') ||
+  const evCta = ST.exCat === 'events' && !ST.exBusy ? `<button class="btn go askev" data-askev="1">✨ Ask Claude what's on ${esc(evRangeText())}: concerts, shows, markets</button>` : '';
+  $('#exlist').innerHTML = evCta + arr.map(p => rowHTML(p, { save: true, src: true, noOpen: !p.hours })).join('') ||
     (ST.exBusy || ST.exNote ? '' : `<div class="empty">${ST.exTop && ST.exResults.length ? 'None of these are guide picks or well known. Turn off <b>Popular only</b> to see all ' + ST.exResults.length + '.' : 'No results here. Try a bigger distance, another category, or search for a place.'}</div>`);
   renderMapPins();
 }
@@ -746,8 +857,11 @@ async function runExplore() {
   // Claude ideas near the area (work offline too)
   D.ideas.forEach(p => {
     const d = distM(c, p);
-    if (d > radius) return;
-    if (!(ec.ideasOnly || !ec.cats || ec.cats.includes(p.cat))) return;
+    if (d > (ec.events ? Math.max(radius, 10000) : radius)) return;
+    if (ec.events) {
+      if (!p.event && !p.fest && !/event|festival/i.test(p.tags || '')) return;
+      if (p.eventDate) { const [f, t] = eventRange(); const d0 = new Date(p.eventDate + 'T00:00:00'), d1 = new Date((p.eventEnd || p.eventDate) + 'T23:59:59'); if (d1 < f || d0 > t) return; }
+    } else if (!(ec.ideasOnly || !ec.cats || ec.cats.includes(p.cat))) return;
     if (ec.first && !(popOf(p) >= 2 || /first|must/i.test(p.tags || ''))) return;
     if (sub && sub.re && !sub.re.test(p.name + ' ' + (p.desc || '') + ' ' + (p.tags || ''))) return;
     add(Object.assign({}, p, { _d: d, score: popOf(p) * 10 + 5 }));
@@ -755,9 +869,19 @@ async function runExplore() {
   const online = navigator.onLine !== false;
   if (!ec.ideasOnly) {
     if (ec.events) {
-      if (!S.tmKey) notes.push('Add a free Ticketmaster key in Settings → Sources to see events.');
-      else if (!online) notes.push('Events need a connection.');
-      else tasks.push((async () => {
+      const want = monthsBetween(...eventRange());
+      tasks.push((async () => {
+        try {
+          (await wdFestivals(c)).forEach(p0 => {
+            const p = Object.assign({}, p0, { _d: distM(c, p0) });
+            if (p._d > 30000) return;
+            if (p.months.length && !p.months.some(k => want.has(k))) return;
+            p.onNow = p.months.length > 0; p.score = (p.onNow ? 30 : 10) + (p.wiki ? 4 : 0) + (p.approx ? 0 : 2);
+            add(p);
+          });
+        } catch (e) { if (online) notes.push('Wikidata did not respond (' + e.message + ').'); }
+      })());
+      if (S.tmKey && online) tasks.push((async () => {
         const [from, to] = eventRange();
         try { const j = await tmEvents(c, Math.max(radius, 5000), from, to); ((j._embedded && j._embedded.events) || []).forEach(e => add(tmToPlace(e, c))); }
         catch (e) { notes.push(e.status === 401 ? 'Ticketmaster did not accept the key. Check it in Settings.' : 'Ticketmaster did not respond (' + e.message + ').'); }
@@ -782,9 +906,11 @@ async function runExplore() {
     if (ec.wv && S.srcWv !== false && !(sub && !sub.re && !sub.tier)) tasks.push((async () => {
       try {
         const items = await wvListings(c, radius);
+        const want = ec.events ? monthsBetween(...eventRange()) : null;
         items.forEach(p => {
           if (!ec.wv.includes(p.wvType)) return;
-          const d = distM(c, p); if (d > radius) return;
+          if (ec.festOnly) { if (!p.fest) return; if (p.months && p.months.length && !p.months.some(k => want.has(k))) return; }
+          const d = distM(c, p); if (d > (ec.events ? Math.max(radius, 10000) : radius)) return;
           const txt = p.name + ' ' + (p.nameLocal || '') + ' ' + (p.desc || '') + ' ' + (p.wvSection || '');
           if (ec.wvOnly && !ec.wvOnly.test(txt)) return;
           if (ec.wvNot && ec.wvNot.test(txt)) return;
@@ -792,7 +918,9 @@ async function runExplore() {
           if (sub && sub.re && !sub.re.test(txt)) return;
           let score = 24 + (p.wikidata ? 5 : 0) + Math.min(4, Math.floor((p.desc || '').length / 80));
           if (ec.first && p.wvType === 'see') score += 2;
-          add(Object.assign({}, p, { _d: d, score }));
+          const onNow = !!ec.events && !!(p.months && p.months.length);
+          if (onNow) score += 12;
+          add(Object.assign({}, p, { _d: d, score, onNow }));
         });
       } catch (e) { notes.push('Wikivoyage did not respond (' + e.message + ').'); }
     })());
@@ -841,9 +969,11 @@ async function runExplore() {
   const res = [];
   for (const p of out) {
     const k = norm(p.name), kl = norm(p.nameLocal);
-    const twin = res.find(r => (p.wikidata && r.wikidata === p.wikidata) || ((norm(r.name) === k || (kl && norm(r.name) === kl) || (r.nameLocal && norm(r.nameLocal) === k)) && distM(r, p) < 150));
+    const twin = res.find(r => (p.wikidata && r.wikidata === p.wikidata) || ((norm(r.name) === k || (kl && norm(r.name) === kl) || (r.nameLocal && norm(r.nameLocal) === k)) && distM(r, p) < (r.fest || p.fest ? 30000 : 150)));
     if (twin) {
-      ['hours', 'url', 'phone', 'address', 'desc', 'img', 'xid', 'osm', 'wiki', 'rate', 'kinds', 'nameLocal', 'wvPick', 'guide', 'tier', 'price', 'eventDate', 'hoursText'].forEach(f => { if (!twin[f] && p[f]) twin[f] = p[f]; });
+      ['hours', 'url', 'phone', 'address', 'desc', 'img', 'xid', 'osm', 'wiki', 'rate', 'kinds', 'nameLocal', 'wvPick', 'guide', 'tier', 'price', 'eventDate', 'eventTime', 'eventEnd', 'event', 'hoursText', 'fest'].forEach(f => { if (!twin[f] && p[f]) twin[f] = p[f]; });
+      if (p.months && p.months.length && !(twin.months && twin.months.length)) { twin.months = p.months; twin.onNow = p.onNow; }
+      if (twin.approx && !p.approx) { twin.lat = p.lat; twin.lon = p.lon; twin._d = p._d; twin.approx = undefined; }
       if (p.wvPick && p.desc) twin.desc = p.desc; // the guide's write-up is the most useful description
       twin.score = Math.max(twin.score || 0, p.score || 0) + 2;
       if (!twin.also) twin.also = []; if (!twin.src.startsWith(p.src.replace(/ · .*/, ''))) twin.also.push(p.src.replace(/ · .*/, ''));
@@ -854,7 +984,8 @@ async function runExplore() {
   }
   ST.exResults = res; ST.exBusy = false; ST.exNote = notes.length > 0;
   st.className = 'status' + (notes.length && !res.length ? ' err' : '');
-  st.textContent = (res.length ? `${res.length} found within ${radLabel(ec.events ? Math.max(radius, 5000) : radius)}${used.size ? ' · from ' + [...used].join(', ') : ''}. ` : '') + notes.join(' ');
+  if (ec.events && !res.length && !notes.length) notes.push('No festivals found for these dates. Try “3 months”, or Ask Claude what is on.');
+  st.textContent = (res.length ? `${res.length} found within ${radLabel(ec.events ? Math.max(radius, 10000) : radius)}${used.size ? ' · from ' + [...used].join(', ') : ''}. ` : '') + notes.join(' ');
   renderExploreControls(); renderExResults();
   if (ST.exView === 'map') fitTo(res.slice(0, 60));
 }
@@ -1245,7 +1376,7 @@ function renderSettings() {
     <button class="it" data-toggle="srcWv"><span>📘 Wikivoyage travel guides<small>What travellers recommend: sights, activities, restaurants, bars, hotels. Free, no key. Guides you open are kept for offline use.</small></span>${sw(S.srcWv !== false)}</button>
     <div class="it"><span style="flex:none">🗺 Geoapify<small>Restaurants, cafés, bars, activities (OpenStreetMap)</small></span></div>
     <div class="it"><input type="password" id="setgeo" value="${esc(S.geoKey || '')}" placeholder="Free key from myprojects.geoapify.com" autocomplete="off" spellcheck="false"><button class="btn sm" data-act="show" data-for="setgeo">Show</button></div>
-    <div class="it"><span style="flex:none">🎫 Ticketmaster events<small>Concerts, sports, shows near you by date</small></span></div>
+    <div class="it"><span style="flex:none">🎫 Ticketmaster events<small>Optional. Ticketmaster only approves company email addresses</small></span></div>
     <div class="it"><input type="password" id="settm" value="${esc(S.tmKey || '')}" placeholder="Free key from developer.ticketmaster.com" autocomplete="off" spellcheck="false"><button class="btn sm" data-act="show" data-for="settm">Show</button></div>
     <div class="it"><span style="flex:none">🧭 OpenTripMap<small>Landmarks and how well known they are (optional)</small></span></div>
     <div class="it"><input type="password" id="setkey" value="${esc(S.apiKey)}" placeholder="Free key from dev.opentripmap.org" autocomplete="off" spellcheck="false"><button class="btn sm" data-act="show" data-for="setkey">Show</button></div>
@@ -1311,21 +1442,22 @@ const ASK = [
   ['evening', '🌙 Evenings', 'things to do in the evening: shows, bars, night views, events'],
   ['free', '💸 Free or cheap', 'free or low-cost things to do'],
 ];
-function askClaudeSheet() {
+function askClaudeSheet(preset) {
   const c = ST.exCenter || mapCenter();
-  const chosen = new Set(['first']);
+  const chosen = new Set([preset || 'first']);
+  const ASK2 = ASK.concat([['events', '🎫 Events on my dates', `events, festivals, concerts, shows, sports games and markets happening ${evRangeText()} ${eventRange()[0].getFullYear()} (give each its date)`]]);
   const draw = () => openSheet(`<h2>Ask Claude for ideas</h2><div class="note" style="margin-top:0">Claude makes a list for <b>${esc(c.label || 'this area')}</b> as a file. Import it in Settings → Import ideas file from Claude, and the places show up here in Explore, even offline.</div>
-    ${ASK.map(([k, l]) => `<button class="opt" data-ask="${k}"><span>${l}</span><span class="ck ${chosen.has(k) ? 'y' : ''}">${chosen.has(k) ? '✓' : ''}</span></button>`).join('')}
+    ${ASK2.map(([k, l]) => `<button class="opt" data-ask="${k}"><span>${l}</span><span class="ck ${chosen.has(k) ? 'y' : ''}">${chosen.has(k) ? '✓' : ''}</span></button>`).join('')}
     <button class="btn pri go" data-go="1">Copy request and open Claude</button>
     <div class="note">The request is copied, so if Claude opens without it, just paste it into a new chat.</div>
     <button class="btn go" data-close="1">Cancel</button>`, async ev => {
     const a = ev.target.closest('[data-ask]'); if (a) { chosen.has(a.dataset.ask) ? chosen.delete(a.dataset.ask) : chosen.add(a.dataset.ask); draw(); return; }
     if (ev.target.closest('[data-close]')) { closeSheet(); return; }
     if (ev.target.closest('[data-go]')) {
-      const wants = ASK.filter(([k]) => chosen.has(k)).map(([, , d]) => d);
+      const wants = ASK2.filter(([k]) => chosen.has(k)).map(([, , d]) => d);
       const area = (c.label && !/map centre|your location|this map area/.test(c.label) ? c.label + ' ' : '') + `(around ${c.lat.toFixed(4)}, ${c.lon.toFixed(4)}, within about ${radLabel(+S.radius)})`;
       const prompt = `Please make me a Travel Map ideas file for ${area}. I want: ${wants.join('; ') || 'the best things to do'}.\n\n` +
-        `Give 15–30 specific places as a downloadable JSON file in this format:\n{"list": "<short list name>", "places": [{"name": "", "name_fr": "<local-language name if different>", "category": "Stay|Food & drink|Café|Sight|Museum|Outdoors|Activity|Nightlife|Shopping|Transport|Other", "io": "indoor|outdoor|both", "lat": 0, "lon": 0, "address": "", "description": "<1–2 sentences: why go, tips>", "hours": "<OpenStreetMap opening_hours format if known>", "price": "", "links": "<official website>", "rating": <1-3, 3 = must-see>, "tags": "<first visit / local / rainy day / food / evening / free>"}]}\n` +
+        `Give 15–30 specific places as a downloadable JSON file in this format:\n{"list": "<short list name>", "places": [{"name": "", "name_fr": "<local-language name if different>", "category": "Stay|Food & drink|Café|Sight|Museum|Outdoors|Activity|Nightlife|Shopping|Transport|Other", "io": "indoor|outdoor|both", "lat": 0, "lon": 0, "address": "", "description": "<1–2 sentences: why go, tips>", "hours": "<OpenStreetMap opening_hours format if known>", "price": "", "links": "<official website>", "rating": <1-3, 3 = must-see>, "tags": "<first visit / local / rainy day / food / evening / free / event>", "date": "<YYYY-MM-DD, events only>", "end_date": "<YYYY-MM-DD if it runs several days>", "time": "<HH:MM if known>"}]}\n` +
         `Check coordinates and that each place is still open. Today is ${new Date().toDateString()}.`;
       try { await navigator.clipboard.writeText(prompt); toast('Request copied'); } catch (e) { toast('Could not copy automatically'); }
       closeSheet();
@@ -1361,7 +1493,10 @@ function ideaFrom(o, i, src) {
     lat, lon, cat: c, io: g('io', 'indoor_outdoor', 'indoor', 'setting') ? ioFromText(g('io', 'indoor_outdoor', 'indoor', 'setting')) : cat(c).io,
     address: String(g('address')).trim(), desc: String(g('description', 'desc', 'notes', 'why')).trim(), hours: String(g('hours', 'opening_hours')).trim(),
     pop: Math.max(0, Math.min(3, Math.round(+g('rating', 'priority', 'popularity', 'stars') || 0))) || undefined, tags: [].concat(g('tags', 'best_for', 'type_of_trip') || []).join(', ') || undefined,
-    price: String(g('price', 'price_note', 'cost')).trim(), url: links || undefined, src: 'Claude file' + (src ? ' · ' + src : ''), enriched: true };
+    price: String(g('price', 'price_note', 'cost')).trim(), url: links || undefined, src: 'Claude file' + (src ? ' · ' + src : ''), enriched: true,
+    ...(/^\d{4}-\d\d-\d\d/.test(g('date', 'start_date', 'event_date')) ? { event: true, eventDate: String(g('date', 'start_date', 'event_date')).slice(0, 10),
+      eventEnd: /^\d{4}-\d\d-\d\d/.test(g('end_date', 'until')) ? String(g('end_date', 'until')).slice(0, 10) : undefined,
+      eventTime: /^\d\d?:\d\d/.test(g('time', 'start_time')) ? String(g('time', 'start_time')).padStart(5, '0') + ':00' : undefined } : {}) };
 }
 function importIdeas(text, fname) {
   let items = [], listName = '';
@@ -1406,6 +1541,7 @@ function wire() {
   document.addEventListener('click', e => {
     const chk = e.target.closest('[data-check]');
     if (chk) { e.stopPropagation(); const id = chk.dataset.check; ST.sel.has(id) ? ST.sel.delete(id) : ST.sel.add(id); renderLists(); return; }
+    if (e.target.closest('[data-askev]')) { askClaudeSheet('events'); return; }
     const sv = e.target.closest('[data-save]');
     if (sv) { e.stopPropagation(); const p = findPlace(sv.dataset.save); if (p) quickSave(p); return; }
     const op = e.target.closest('[data-open]');
@@ -1426,7 +1562,7 @@ function wire() {
   $('#evctl').addEventListener('change', e => { if (e.target.id === 'evfrom') S.evFrom = e.target.value; if (e.target.id === 'evto') S.evTo = e.target.value; saveSettings(); if (S.evFrom && S.evTo) runExplore(); });
   $('#exsort').addEventListener('click', e => { const b = e.target.closest('[data-sort]'); if (b) { ST.exSort = b.dataset.sort; renderExploreControls(); renderExResults(); } });
   $('#extop').addEventListener('click', () => { ST.exTop = !ST.exTop; renderExploreControls(); renderExResults(); });
-  $('#askclaude').addEventListener('click', askClaudeSheet);
+  $('#askclaude').addEventListener('click', () => askClaudeSheet(ST.exCat === 'events' ? 'events' : 'first'));
   $('#exio').addEventListener('click', e => { const b = e.target.closest('[data-io]'); if (b) { ST.exIO = b.dataset.io; renderExploreControls(); renderExResults(); } });
   $('#exrad').addEventListener('change', e => { S.radius = +e.target.value; saveSettings(); runExplore(); });
   $('#exwhere').addEventListener('click', e => {

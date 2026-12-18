@@ -2,7 +2,7 @@
    Single-file app, no build step. Data stays on this device (IndexedDB + localStorage). */
 'use strict';
 
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -909,6 +909,7 @@ async function runExplore() {
         const want = ec.events ? monthsBetween(...eventRange()) : null;
         items.forEach(p => {
           if (!ec.wv.includes(p.wvType)) return;
+          if (!ec.festOnly && (p.approx || (p.fest && (ec.first || ec.id === 'sights')))) return; // festivals pinned to the town centre only belong in Events
           if (ec.festOnly) { if (!p.fest) return; if (p.months && p.months.length && !p.months.some(k => want.has(k))) return; }
           const d = distM(c, p); if (d > (ec.events ? Math.max(radius, 10000) : radius)) return;
           const txt = p.name + ' ' + (p.nameLocal || '') + ' ' + (p.desc || '') + ' ' + (p.wvSection || '');
@@ -1672,7 +1673,7 @@ function initSheetDrag() {
   await loadData();
   ST.listId = D.lists[0] && D.lists[0].id;
   wire(); initMap(); setTab('map');
-  if (Object.keys(D.places).length === 0 && !S.geoKey) setTimeout(() => toast('Tip: Explore works now with Wikivoyage. Add free Geoapify and Ticketmaster keys in Settings for more.', 4500), 800);
+  if (Object.keys(D.places).length === 0 && !S.geoKey) setTimeout(() => toast('Tip: Explore works now with Wikivoyage. Add a free Geoapify key in Settings for more.', 4500), 800);
   // start location quietly if already allowed
   try { if (navigator.permissions) { const p = await navigator.permissions.query({ name: 'geolocation' }); if (p.state === 'granted') startGeo(false); } } catch (e) {}
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

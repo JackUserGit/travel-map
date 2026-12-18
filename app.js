@@ -2,7 +2,7 @@
    Single-file app, no build step. Data stays on this device (IndexedDB + localStorage). */
 'use strict';
 
-const VERSION = '1.3.1';
+const VERSION = '1.3.2';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -827,8 +827,15 @@ function renderExResults() {
   else if (ST.exSort === 'pop') arr.sort((a, b) => ((b.score ?? popOf(b) * 10) - (a.score ?? popOf(a) * 10)) || a._d - b._d);
   else if (ST.exSort === 'az') arr.sort((a, b) => displayName(a).localeCompare(displayName(b)));
   else arr.sort((a, b) => a._d - b._d);
+  let hiddenN = 0;
+  if (ST.exCat === 'events' && !ST.evAll) { // festivals whose month is unknown go behind a button, so what is actually on comes first
+    const known = arr.filter(p => p.eventDate || p.onNow);
+    hiddenN = arr.length - known.length;
+    if (known.length) arr = known; else hiddenN = 0;
+  }
+  const evMore = hiddenN ? `<button class="btn go evmore" data-evall="1">Show ${hiddenN} more festival${hiddenN > 1 ? 's' : ''} (month not known)</button>` : '';
   const evCta = ST.exCat === 'events' && !ST.exBusy ? `<button class="btn go askev" data-askev="1">✨ Ask Claude what's on ${esc(evRangeText())}: concerts, shows, markets</button>` : '';
-  $('#exlist').innerHTML = evCta + arr.map(p => rowHTML(p, { save: true, src: true, noOpen: !p.hours })).join('') ||
+  $('#exlist').innerHTML = evCta + arr.map(p => rowHTML(p, { save: true, src: true, noOpen: !p.hours })).join('') + evMore ||
     (ST.exBusy || ST.exNote ? '' : `<div class="empty">${ST.exTop && ST.exResults.length ? 'None of these are guide picks or well known. Turn off <b>Popular only</b> to see all ' + ST.exResults.length + '.' : 'No results here. Try a bigger distance, another category, or search for a place.'}</div>`);
   renderMapPins();
 }
@@ -849,7 +856,7 @@ async function runExplore() {
   const seq = ++exSeq, c = ST.exCenter, ec = EXCATS.find(x => x.id === ST.exCat) || EXCATS[0];
   if (ec.minRadius && +S.radius < ec.minRadius) { S.radius = ec.minRadius; saveSettings(); }
   const radius = +S.radius, sub = ec.subs && ec.subs.find(x => x.l === ST.exSub);
-  ST.exBusy = true; renderExploreControls();
+  ST.exBusy = true; ST.evAll = false; renderExploreControls();
   const st = $('#exstatus'); st.className = 'status'; st.textContent = 'Searching…';
   $('#exlist').innerHTML = '';
   const out = [], notes = [], used = new Set(), tasks = [];
@@ -1543,6 +1550,7 @@ function wire() {
     const chk = e.target.closest('[data-check]');
     if (chk) { e.stopPropagation(); const id = chk.dataset.check; ST.sel.has(id) ? ST.sel.delete(id) : ST.sel.add(id); renderLists(); return; }
     if (e.target.closest('[data-askev]')) { askClaudeSheet('events'); return; }
+    if (e.target.closest('[data-evall]')) { ST.evAll = true; renderExResults(); return; }
     const sv = e.target.closest('[data-save]');
     if (sv) { e.stopPropagation(); const p = findPlace(sv.dataset.save); if (p) quickSave(p); return; }
     const op = e.target.closest('[data-open]');

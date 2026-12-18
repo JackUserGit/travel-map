@@ -1,5 +1,5 @@
 /* Travel Map service worker: app shell offline, map tiles cached as you browse. */
-const V = 'tm-v1.3.1';
+const V = 'tm-v1.3.2';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js', 'https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css'];
 const TILES = 'tm-tiles-v1', MAX_TILES = 4000;
